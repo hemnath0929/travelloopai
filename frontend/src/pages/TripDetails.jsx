@@ -4,7 +4,8 @@ import { apiCall } from '../services/api';
 import { MapPin, Calendar, DollarSign, List, Sparkles, Download, CloudSun, Wind, Train, Plane, Car, Bus, Bike, Info, AlertTriangle, CheckSquare, Plus, Navigation } from 'lucide-react';
 import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip, LineChart, Line, XAxis, YAxis, CartesianGrid } from 'recharts';
 import SmartMap from '../components/SmartMap';
-import { getCurrencySymbol } from '../utils/currency';
+import ActualExpenses from '../components/ActualExpenses';
+import DayPlanner from '../components/DayPlanner';
 
 export default function TripDetails({ session }) {
   const { id } = useParams();
@@ -160,7 +161,7 @@ export default function TripDetails({ session }) {
                    Origin: ${trip.origin || 'Not provided'}.
                    Transport: ${trip.transport_mode || 'Not provided'}.
                    Travelers: ${trip.adults ?? 'Not provided'} Adults, ${trip.children ?? 'Not provided'} Children.
-                   Total Budget: ${trip.total_budget ?? 'Not provided'}.
+                   Total Budget: ${trip.total_budget ?? 'Not provided'} ${trip.currency_code ?? 'currency not provided'}.
                    User Preferences: ${trip.ai_prompt || 'None'}. 
                    Use the specified dates only. Return suggestions and estimates, not confirmed bookings or prices.`
         })
@@ -279,7 +280,7 @@ export default function TripDetails({ session }) {
   if (!trip) return <div className="p-10 text-center">Trip unavailable. It may not exist or you may not have access.</div>;
 
   const COLORS = ['#14b8a6', '#f59e0b', '#3b82f6', '#ef4444'];
-  const currency = getCurrencySymbol(trip.cities);
+  const currency = trip.currency_code ? trip.currency_code + ' ' : '(currency unconfirmed) ';
 
   const dailyExpensesData = (Array.isArray(trip?.itinerary) ? trip.itinerary : []).map(day => {
     const totalCost = (Array.isArray(day?.activities) ? day.activities : []).reduce((sum, act) => sum + (Number(act?.cost) || 0), 0);
@@ -330,7 +331,7 @@ export default function TripDetails({ session }) {
       {planningError && <div role="alert" className="mb-6 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-800">{planningError}</div>}
       {/* Tabs */}
       <div className="flex overflow-x-auto gap-4 mb-8 pb-2 scrollbar-hide">
-        {['itinerary', 'budget', 'checklist', 'map', 'eco', 'notes', 'invoice'].map(tab => (
+        {['itinerary', 'day planner', 'budget', 'actual expenses', 'checklist', 'map', 'eco', 'notes', 'invoice'].map(tab => (
           <button 
             key={tab} 
             onClick={() => setActiveTab(tab)}
@@ -344,6 +345,8 @@ export default function TripDetails({ session }) {
       {/* Content */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
         <div className="lg:col-span-2">
+          {activeTab === 'day planner' && <DayPlanner />}
+          {activeTab === 'actual expenses' && <ActualExpenses key={trip.id} trip={trip} />}
           {activeTab === 'itinerary' && (
             <div className="space-y-6">
               {(Array.isArray(trip?.itinerary) ? trip.itinerary : []).map((day, idx) => {

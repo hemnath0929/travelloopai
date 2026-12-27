@@ -16,9 +16,12 @@
 - No false public sharing; private trip link and PDF copy only.
 - Prevent text injection in map popups; stop GPS watcher; no fabricated pins.
 
+- Mobile-friendly manual day planner UI with source inputs, exclusion reasons, and copyable schedule; it does not automatically replace saved itinerary.
+- Separate owner-scoped actual expense ledger (migration 003), duplicate-request protection, explicit trip currency and per-currency totals. No automatic conversion.
+
 ## Remaining before public release
-1. **Staging/security**: separate Supabase project, backups, apply migrations 001
-   and 002, test login and two-user isolation with real sessions. Resolve current
+1. **Staging/security**: separate Supabase project, backups, apply migrations 001, 002
+   and 003, test login and two-user isolation with real sessions. Resolve current
    Gemini SDK/model support, lock dependencies, run vulnerability checks and
    implement rate limits, timeouts and structured logs without personal data.
 2. **Provider selection**: choose licensed places, hours and routing providers
@@ -30,9 +33,9 @@
    meal/rest breaks, costs and re-planning. AI ranks known candidates rather
    than fabricating IDs. Test closed days, missing legs, route conflicts, tight
    budget, no feasible plans, and return buffer.
-4. **Budget**: store explicit currency and a separate actual expense ledger;
-   avoid subtracting estimates and actuals together, and expose incomplete
-   estimates. No synthetic fare or hotel quote.
+4. **Budget**: integrate reliable estimate evidence and category breakdowns,
+   expose incomplete estimates, and test multi-currency reporting. No synthetic
+   fare or hotel quote.
 5. **UX**: mobile-first workflow, accessibility and responsive loading/error/
    empty states, dashboard, planner timeline, route visualization and live
    progress; browser E2E and real-device QA.

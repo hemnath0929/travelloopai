@@ -5,11 +5,11 @@ A private travel-planning application with React, FastAPI and Supabase PostgreSQ
 ## Current release status
 
 **Review branch, not production.** This revision improves authentication, owner
-isolation, transaction safety, persisted trip inputs, and a deterministic
+isolation, transaction safety, persisted trip inputs, separate actual expense ledger, and a deterministic
 itinerary feasibility engine. It deliberately does not invent map pins,
 travel times, bookings or prices when evidence is missing. AI suggestions are
 drafts, not confirmed itineraries. Verified place/route integrations, full
-multi-day planner UI, actual spending ledger, sharing, scaling tests and
+multi-day automatic planner, sharing, scaling tests and
 staging verification remain release gates. See [Production readiness](PRODUCTION-READINESS.md).
 
 ## Local development
@@ -51,3 +51,18 @@ cd frontend && npm ci && npm run build
 The SQL tests run locally in embedded PostgreSQL with fictional users.
 The planner tests use fictional opening hours and route legs, not real venues.
 No test requires access to a live database, paid maps API or AI model.
+
+### Mobile UI smoke test
+
+The isolated harness `frontend/qa/preview.html` is development-only and is not
+included in the production Vite build. With Playwright and Chromium installed,
+run Vite on port 5173 and use:
+
+```sh
+CHROMIUM_PATH=/path/to/chromium node tests/test_ui_smoke.cjs
+```
+
+The schedule is evaluated by the real Python engine with fictional inputs.
+Expense UI uses an in-memory API double; real owner boundaries and persistence
+are covered separately by the FastAPI and embedded PostgreSQL tests. This is
+not a production Supabase or real-device sign-off.

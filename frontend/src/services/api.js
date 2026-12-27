@@ -23,7 +23,9 @@ export const apiCall = async (endpoint, options = {}) => {
     });
 
     if (!response.ok) {
-      throw new Error(`API Error: ${response.statusText}`);
+      const error = new Error(`API Error: ${response.status}`);
+      error.status = response.status;
+      throw error;
     }
 
     return await response.json();

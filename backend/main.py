@@ -9,6 +9,7 @@ if __package__:
 else:
     from planner import DayPlan, plan_day
 from datetime import date
+from decimal import Decimal
 import os
 from dotenv import load_dotenv
 from supabase import create_client, Client
@@ -26,7 +27,7 @@ app.add_middleware(
         "CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173"
     ).split(",") if origin.strip() and origin.strip() != "*"],
     allow_credentials=False,
-    allow_methods=["GET", "POST", "PUT"],
+    allow_methods=["GET", "POST", "PUT", "DELETE"],
     allow_headers=["Authorization", "Content-Type"],
 )
 
@@ -97,6 +98,7 @@ class TripCreate(BaseModel):
     end_date: date
     ai_prompt: Optional[str] = Field(default=None, max_length=8000)
     budget: Optional[int] = Field(default=None, ge=0, le=1000000000)
+    currency_code: Optional[str] = Field(default=None, pattern=r"^[A-Z]{3}$")
     adults: Optional[int] = Field(default=None, ge=1, le=50)
     children: Optional[int] = Field(default=None, ge=0, le=50)
 
@@ -143,6 +145,7 @@ def create_trip(trip: TripCreate, ctx: UserContext = Depends(require_user)):
             "end_date": trip.end_date.isoformat(), "origin": trip.origin,
             "transport_mode": trip.transport_mode, "ai_prompt": trip.ai_prompt,
             "total_budget": trip.budget, "adults": trip.adults, "children": trip.children,
+            "currency_code": trip.currency_code,
         }).execute()
         return {"id": result.data[0]["id"], "message": "Trip created successfully", "title": trip.title}
     except Exception:
@@ -261,6 +264,61 @@ Schema:
         }
     except Exception:
         raise HTTPException(status_code=503, detail="AI draft could not be generated. Existing trip data is unchanged.")
+
+
+class ActualExpense(BaseModel):
+    client_id: UUID
+    category: str = Field(min_length=1, max_length=100)
+    amount: Decimal = Field(gt=0, le=1000000000, max_digits=13, decimal_places=2)
+    currency: str = Field(pattern=r"^[A-Z]{3}$")
+    spent_on: date
+    description: str = Field(default="", max_length=300)
+
+    @model_validator(mode="after")
+    def validate_category(self):
+        if not self.category.strip():
+            raise ValueError("Category is required")
+        if self.currency in {"JPY", "KRW", "VND", "IDR"} and self.amount != self.amount.to_integral_value():
+            raise ValueError("Enter a whole currency amount")
+        return self
+
+
+@app.get("/trips/{trip_id}/actual-expenses")
+def list_actual_expenses(trip_id: int, ctx: UserContext = Depends(require_user)):
+    try:
+        own_trip(ctx, trip_id)
+        rows = ctx.db.table("actual_expenses").select("*").eq("trip_id", trip_id).order("spent_on", desc=True).execute().data
+        return rows
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(503, "Actual expenses could not be loaded")
+
+
+@app.post("/trips/{trip_id}/actual-expenses")
+def record_actual_expense(trip_id: int, expense: ActualExpense, ctx: UserContext = Depends(require_user)):
+    try:
+        own_trip(ctx, trip_id)
+        # Repeated request with the same client id is idempotent; DB enforces unique pair.
+        payload = {"trip_id":trip_id, **expense.model_dump(mode="json")}
+        ctx.db.table("actual_expenses").upsert(payload, on_conflict="trip_id,client_id", ignore_duplicates=True).execute()
+        return {"status":"success"}
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(503, "Expense could not be saved")
+
+
+@app.delete("/trips/{trip_id}/actual-expenses/{expense_id}")
+def remove_actual_expense(trip_id: int, expense_id: int, ctx: UserContext = Depends(require_user)):
+    try:
+        own_trip(ctx, trip_id)
+        ctx.db.table("actual_expenses").delete().eq("trip_id", trip_id).eq("id", expense_id).execute()
+        return {"status":"success"}
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(503, "Expense could not be removed")
 
 
 @app.post("/planner/day", dependencies=[Depends(require_user)])

@@ -150,3 +150,35 @@ def test_invalid_trip_rejected(extra):
     db,_=context()
     assert client.post("/create-trip",json={**sample,**extra}).status_code==422
     db.table.assert_not_called()
+
+actual={"client_id":"33333333-3333-4333-8333-333333333333","category":"Transport","amount":"600.25","currency":"INR","spent_on":"2027-01-01","description":"Bus"}
+
+@pytest.mark.parametrize("method,path,body",[
+    ("GET","/trips/8/actual-expenses",None),
+    ("POST","/trips/8/actual-expenses",actual),
+    ("DELETE","/trips/8/actual-expenses/1",None)])
+def test_expense_auth(method,path,body):
+    assert client.request(method,path,json=body).status_code==401
+
+def test_actual_expense_owner_only():
+    db,_=context()
+    assert client.post("/trips/99/actual-expenses",json=actual).status_code==404
+    assert [x.args for x in db.table.call_args_list]==[("trips",)]
+
+def test_expense_is_idempotent_and_separate():
+    db,q=context([{"id":8,"user_id":A}])
+    assert client.post("/trips/8/actual-expenses",json=actual).status_code==200
+    db.table.assert_called_with("actual_expenses")
+    q.upsert.assert_called_once_with({"trip_id":8,**actual},on_conflict="trip_id,client_id",ignore_duplicates=True)
+    assert all(x.args!=("expenses",) for x in db.table.call_args_list)
+
+@pytest.mark.parametrize("changes",[{"amount":"-1"},{"amount":"1.001"},{"currency":"inr"},{"currency":"JPY","amount":"5.50"},{"category":" "}])
+def test_invalid_actual_expense(changes):
+    db,_=context([{"id":8,"user_id":A}])
+    assert client.post("/trips/8/actual-expenses",json={**actual,**changes}).status_code==422
+    db.table.assert_not_called()
+
+def test_currency_persisted_as_selected():
+    db,q=context([{"id":8}])
+    assert client.post("/create-trip",json={**sample,"currency_code":"EUR"}).status_code==200
+    assert q.insert.call_args.args[0]["currency_code"]=="EUR"

@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { apiCall } from '../services/api';
 import { MapPin, Calendar, Type, Sparkles, Wand2, Wallet, Users, CloudSun, Navigation, Train, Plane, Car, Bus, Bike, Compass, Heart, Palmtree, Gem, AlertTriangle, Lock } from 'lucide-react';
-import { getCurrencySymbol } from '../utils/currency';
+import { CURRENCIES } from '../utils/money';
 import { getFeasibleTransportModes, isOverseasRoute } from '../utils/transport';
 
 export default function CreateTrip({ session }) {
@@ -20,6 +20,7 @@ export default function CreateTrip({ session }) {
     start_date: '',
     end_date: '',
     budget: 5000,
+    currency_code: 'INR',
     adults: 1,
     children: 0,
     ai_prompt: initialPrompt
@@ -44,79 +45,6 @@ export default function CreateTrip({ session }) {
   const toggleStyle = (style) => {
     setStyles(prev => prev.includes(style) ? prev.filter(s => s !== style) : [...prev, style]);
   };
-
-  const calculateDays = () => {
-    if (!formData.start_date || !formData.end_date) return 1;
-    const start = new Date(formData.start_date);
-    const end = new Date(formData.end_date);
-    const diffTime = end - start;
-    const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
-    return diffDays > 0 ? diffDays : 1;
-  };
-
-  const getBudgetLimits = (citiesStr, days, selectedStyles, adults, children) => {
-    const lower = citiesStr.toLowerCase();
-    
-    let baseMin, baseMax, baseStep, baseDefault, maxLabelSuffix;
-    
-    if (lower.includes('india') || lower.includes('goa') || lower.includes('ooty') || lower.includes('delhi') || lower.includes('mumbai')) {
-      baseMin = 1000; baseMax = 25000; baseStep = 500; baseDefault = 5000; maxLabelSuffix = 'L+';
-    }
-    else if (lower.includes('japan') || lower.includes('tokyo') || lower.includes('kyoto') || lower.includes('osaka')) {
-      baseMin = 10000; baseMax = 200000; baseStep = 5000; baseDefault = 40000; maxLabelSuffix = 'M+';
-    }
-    else if (lower.includes('bali') || lower.includes('indonesia')) {
-      baseMin = 200000; baseMax = 5000000; baseStep = 100000; baseDefault = 1000000; maxLabelSuffix = 'M+';
-    }
-    else {
-      // Default / USD / Euro / GBP
-      baseMin = 100; baseMax = 5000; baseStep = 100; baseDefault = 1000; maxLabelSuffix = 'k+';
-    }
-    
-    // Apply multipliers based on travel vibes
-    let minMultiplier = 1;
-    let maxMultiplier = 1;
-    
-    const stylesStr = selectedStyles.join(' ').toLowerCase();
-    if (stylesStr.includes('luxury')) {
-      minMultiplier = 3.5;
-      maxMultiplier = 5;
-    } else if (stylesStr.includes('backpacking')) {
-      minMultiplier = 0.5;
-      maxMultiplier = 0.6;
-    } else if (stylesStr.includes('family')) {
-      minMultiplier = 1.2; // Slight additional scaling on top of member count
-      maxMultiplier = 1.5;
-    } else if (stylesStr.includes('romantic')) {
-      minMultiplier = 1.5;
-      maxMultiplier = 2;
-    }
-    
-    // Calculate total effective travelers (kids count for less budget)
-    const effectiveTravelers = Math.max((parseInt(adults) || 1) + (parseInt(children || 0) * 0.7), 1);
-    
-    // Multiply base amounts by the number of days AND effective travelers
-    const min = Math.ceil((baseMin * minMultiplier) * days * effectiveTravelers);
-    const max = Math.ceil((baseMax * maxMultiplier) * days * effectiveTravelers);
-    const step = baseStep * days;
-    const def = Math.ceil((baseDefault * minMultiplier) * days * effectiveTravelers);
-    
-    let label = '';
-    if (maxLabelSuffix === 'L+') label = `${(max / 100000).toFixed(1)}L+`;
-    else if (maxLabelSuffix === 'M+') label = `${(max / 1000000).toFixed(1)}M+`;
-    else label = `${(max / 1000).toFixed(1)}k+`;
-    
-    return { min, max, step, default: def, maxLabel: label.replace('.0', '') };
-  };
-
-  const currencySymbol = getCurrencySymbol(formData.cities);
-  const budgetLimits = getBudgetLimits(formData.cities, calculateDays(), styles, formData.adults, formData.children);
-
-  useEffect(() => {
-    if (formData.budget < budgetLimits.min || formData.budget > budgetLimits.max) {
-      setFormData(prev => ({ ...prev, budget: budgetLimits.default }));
-    }
-  }, [budgetLimits.min, budgetLimits.max, budgetLimits.default]);
 
   const handleMagicFill = (promptToUse = formData.ai_prompt) => {
     // Safety check if an event object was passed by mistake
@@ -450,26 +378,16 @@ export default function CreateTrip({ session }) {
               </div>
             </div>
 
-            {/* Interactive Budget Slider */}
-            <div className="space-y-2 mt-2">
-               <div className="flex justify-between items-center">
-                 <label className="text-sm font-semibold text-gray-700 flex items-center gap-2"><Wallet className="w-4 h-4"/> Budget Limit</label>
-                 <span className="font-bold text-xl text-brand-600">{currencySymbol}{parseInt(formData.budget).toLocaleString()}</span>
-               </div>
-               <input 
-                 type="range" 
-                 name="budget" 
-                 min={budgetLimits.min} 
-                 max={budgetLimits.max} 
-                 step={budgetLimits.step} 
-                 value={formData.budget} 
-                 onChange={handleChange} 
-                 className="w-full h-2 bg-gray-200 rounded-lg appearance-none cursor-pointer accent-brand-600"
-               />
-               <div className="flex justify-between text-xs text-gray-400 font-medium px-1">
-                 <span>Economy ({currencySymbol}{budgetLimits.min.toLocaleString()})</span>
-                 <span>Luxury ({currencySymbol}{budgetLimits.maxLabel})</span>
-               </div>
+            <div className="space-y-3">
+              <label className="text-sm font-semibold text-gray-700">Trip budget currency
+                <select name="currency_code" required value={formData.currency_code} onChange={handleChange} className="block w-full border border-gray-200 rounded-xl p-3 mt-1">
+                  {CURRENCIES.map(code => <option key={code} value={code}>{code}</option>)}
+                </select>
+              </label>
+              <label className="text-sm font-semibold text-gray-700">Group budget (estimated)
+                <input name="budget" type="number" min="0" max="1000000000" step="1" required value={formData.budget} onChange={handleChange} className="block w-full border border-gray-200 rounded-xl p-3 mt-1" />
+              </label>
+              <p className="text-xs text-gray-500">Choose the currency yourself; no automatic exchange rates or real price quotes.</p>
             </div>
 
             <button type="submit" disabled={loading} className="w-full bg-brand-900 hover:bg-brand-950 text-white font-black py-4 rounded-xl transition-all hover:shadow-2xl hover:-translate-y-1 disabled:opacity-70 mt-4 flex justify-center items-center gap-2 text-lg uppercase tracking-wide">
