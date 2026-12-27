@@ -278,10 +278,10 @@ export default function CreateTrip({ session }) {
         body: JSON.stringify({ ...formData, ai_prompt: finalPrompt, user_id: session.user.id })
       });
       // Redirect to trip details
-      navigate(`/trip/${res.id || 1}`); // fallback to 1 for mock
+      if (!res.id) throw new Error('Trip ID missing');
+      navigate(`/trip/${res.id}`);
     } catch (error) {
-      console.log('Mocking creation since backend might not be up');
-      setTimeout(() => navigate(`/trip/1`), 1000);
+      alert('Trip could not be saved. Please sign in and try again.');
     } finally {
       setLoading(false);
     }

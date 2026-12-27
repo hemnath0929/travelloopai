@@ -28,7 +28,7 @@ export default function Community({ session }) {
       const res = await apiCall('/create-trip', {
         method: 'POST',
         body: JSON.stringify({
-          user_id: session?.user?.id || 'demo-user',
+          user_id: session.user.id,
           title: `${trip.title} (Cloned)`,
           cities: trip.cities,
           start_date: new Date().toISOString().split('T')[0],

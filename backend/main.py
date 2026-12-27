@@ -1,6 +1,8 @@
-from fastapi import FastAPI, HTTPException, Body
+from fastapi import FastAPI, HTTPException, Body, Depends, Header
+from dataclasses import dataclass
+from uuid import UUID
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import List, Optional
 from datetime import date
 import os
@@ -14,23 +16,62 @@ load_dotenv()
 
 app = FastAPI(title="Traveloop API", description="AI-powered travel planning API")
 
-# Configure CORS
+# Same-origin production requests need no CORS. Local development is explicit.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"], # In production, restrict to frontend URL
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=[origin.strip() for origin in os.getenv(
+        "CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173"
+    ).split(",") if origin.strip() and origin.strip() != "*"],
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "PUT"],
+    allow_headers=["Authorization", "Content-Type"],
 )
 
-# Supabase configuration
-url: str = os.environ.get("SUPABASE_URL", "http://127.0.0.1:8000")
-key: str = os.environ.get("SUPABASE_SERVICE_KEY", "local-key")
-try:
-    supabase: Client = create_client(url, key)
-except Exception as e:
-    print("Supabase client init offline/local fallback:", e)
-    supabase = None
+@dataclass
+class UserContext:
+    user_id: str
+    db: Client
+
+def require_user(authorization: Optional[str] = Header(default=None)) -> UserContext:
+    # Never trust a user ID supplied in a request body or a mock browser session.
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(401, "Sign in required")
+    token = authorization[7:].strip()
+    if not token or token.startswith("local-token-"):
+        raise HTTPException(401, "Invalid session")
+    url = os.getenv("SUPABASE_URL")
+    key = os.getenv("SUPABASE_PUBLISHABLE_KEY") or os.getenv("SUPABASE_ANON_KEY")
+    if not url or not key:
+        raise HTTPException(503, "Authentication service is not configured")
+    # No service-role client; each request gets its own RLS-scoped client.
+    # Reject accidental use of a privileged key, including legacy secret JWTs.
+    if key.startswith("sb_secret_"):
+        raise HTTPException(503, "Authentication service is not configured")
+    if not key.startswith("sb_publishable_"):
+        import base64
+        try:
+            payload = key.split(".")[1]
+            claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+            if claims.get("role") != "anon":
+                raise ValueError("Expected anon key")
+        except Exception:
+            raise HTTPException(503, "Authentication service is not configured")
+    try:
+        db = create_client(url, key)
+        user = db.auth.get_user(token).user
+        if not user:
+            raise ValueError("No verified user")
+        user_id = str(UUID(str(user.id)))
+        db.postgrest.auth(token)
+    except Exception:
+        raise HTTPException(401, "Session could not be verified")
+    return UserContext(user_id, db)
+
+def own_trip(ctx: UserContext, trip_id: int):
+    result = ctx.db.table("trips").select("*").eq("id", trip_id).eq("user_id", ctx.user_id).execute()
+    if not result.data:
+        raise HTTPException(404, "Trip not found")
+    return dict(result.data[0])
 
 # Gemini configuration
 gemini_key = os.environ.get("GEMINI_API_KEY")
@@ -40,11 +81,11 @@ try:
         genai.configure(api_key=gemini_key)
         model = genai.GenerativeModel('gemini-1.5-flash')
 except Exception as e:
-    print("Gemini init error:", e)
+    print("Gemini init failed")
 
 # Pydantic Models
 class TripCreate(BaseModel):
-    user_id: str
+    user_id: Optional[str] = None  # legacy clients; ignored as identity
     title: str
     origin: Optional[str] = "Coimbatore"
     cities: str
@@ -74,212 +115,93 @@ class ItineraryItem(BaseModel):
 
 
 
-# Local in-memory DB fallback for when Supabase connection is offline
-memory_db = {
-    "trips": [],
-    "itinerary": [],
-    "expenses": [],
-    "checklist": [],
-    "next_id": 1
-}
-
-# Routes
+# No silent in-memory persistence fallback: a database outage must not expose
+# another account's data or claim that an unsaved transaction succeeded.
 @app.get("/")
 def read_root():
     return {"message": "Welcome to Traveloop API"}
 
-@app.post("/clear-db")
-def clear_db():
-    """
-    Clears all saved trips, itinerary items, expenses, and checklists.
-    """
-    global memory_db
-    memory_db["trips"] = []
-    memory_db["itinerary"] = []
-    memory_db["expenses"] = []
-    memory_db["checklist"] = []
-    memory_db["next_id"] = 1
-    
-    if supabase:
-        try:
-            supabase.table('itinerary').delete().neq('id', 0).execute()
-            supabase.table('expenses').delete().neq('id', 0).execute()
-            supabase.table('checklist').delete().neq('id', 0).execute()
-            supabase.table('trips').delete().neq('id', 0).execute()
-        except Exception as e:
-            print("Supabase clear-db error:", e)
-            
-    return {"status": "success", "message": "Database completely cleared!"}
-
 @app.post("/create-trip")
-def create_trip(trip: TripCreate):
-    """
-    Creates a new trip and stores it in Supabase or local memory fallback.
-    """
+def create_trip(trip: TripCreate, ctx: UserContext = Depends(require_user)):
+    if trip.user_id is not None and trip.user_id != ctx.user_id:
+        raise HTTPException(403, "User mismatch")
     try:
-        res = supabase.table('trips').insert({
-            "user_id": trip.user_id,
-            "title": trip.title,
-            "cities": trip.cities,
-            "start_date": trip.start_date,
-            "end_date": trip.end_date
-        }).execute()
-        new_id = res.data[0]['id']
-    except Exception as e:
-        print("Supabase create-trip error, using local memory fallback:", e)
-        new_id = memory_db["next_id"]
-        memory_db["next_id"] += 1
-        new_trip = {
-            "id": new_id,
-            "user_id": trip.user_id,
-            "title": trip.title,
-            "origin": trip.origin or "Coimbatore",
-            "cities": trip.cities,
-            "transport_mode": trip.transport_mode or "Train",
-            "start_date": trip.start_date,
+        result = ctx.db.table("trips").insert({
+            "user_id": ctx.user_id, "title": trip.title,
+            "cities": trip.cities, "start_date": trip.start_date,
             "end_date": trip.end_date,
-            "total_budget": trip.budget or 5000,
-            "ai_prompt": trip.ai_prompt
-        }
-        memory_db["trips"].append(new_trip)
-
-    return {
-        "id": new_id,
-        "message": "Trip created successfully",
-        "title": trip.title,
-    }
+        }).execute()
+        return {"id": result.data[0]["id"], "message": "Trip created successfully", "title": trip.title}
+    except Exception:
+        raise HTTPException(503, "Trip could not be saved")
 
 @app.get("/trips")
-def get_trips():
-    """
-    Gets all trips.
-    """
+def get_trips(ctx: UserContext = Depends(require_user)):
     try:
-        res = supabase.table('trips').select("*").execute()
-        return res.data
-    except Exception as e:
-        print("Supabase get_trips error, using local memory fallback:", e)
-        return memory_db["trips"]
+        return ctx.db.table("trips").select("*").eq("user_id", ctx.user_id).execute().data
+    except Exception:
+        raise HTTPException(503, "Trips could not be loaded")
 
 @app.get("/trips/{trip_id}")
-def get_trip_details(trip_id: int):
-    """
-    Get full details of a specific trip.
-    """
+def get_trip_details(trip_id: int, ctx: UserContext = Depends(require_user)):
     try:
-        trip_res = supabase.table('trips').select("*").eq("id", trip_id).execute()
-        if not trip_res.data:
-            raise HTTPException(status_code=404, detail="Trip not found")
-        trip = dict(trip_res.data[0])
-        
-        itinerary = supabase.table('itinerary').select("*").eq("trip_id", trip_id).order("day").execute().data
-        budget = supabase.table('expenses').select("*").eq("trip_id", trip_id).execute().data
-        checklist = supabase.table('checklist').select("*").eq("trip_id", trip_id).execute().data
-    except Exception as e:
-        print("Supabase get_trip_details error, using local memory fallback:", e)
-        matched = [t for t in memory_db["trips"] if t["id"] == trip_id]
-        if not matched:
-            raise HTTPException(status_code=404, detail="Trip not found")
-        trip = dict(matched[0])
-        itinerary = [i for i in memory_db["itinerary"] if i["trip_id"] == trip_id]
-        budget = [b for b in memory_db["expenses"] if b["trip_id"] == trip_id]
-        checklist = [c for c in memory_db["checklist"] if c["trip_id"] == trip_id]
-
-    itinerary_grouped = []
-    days = set([i['day'] for i in itinerary])
-    for d in sorted(days):
-        acts = [{"time": i["time"], "name": i.get("activity") or i.get("name", "Activity"), "cost": i["cost"]} for i in itinerary if i["day"] == d]
-        itinerary_grouped.append({"day": d, "activities": acts})
-
-    trip["itinerary"] = itinerary_grouped
-    trip["budget"] = [{"category": b["category"], "amount": b["amount"]} for b in budget]
-    trip["checklist"] = [{"item": c["item"], "done": c.get("status") if "status" in c else c.get("done", False)} for c in checklist]
+        trip = own_trip(ctx, trip_id)
+        itinerary = ctx.db.table("itinerary").select("*").eq("trip_id", trip_id).order("day").execute().data
+        budget = ctx.db.table("expenses").select("*").eq("trip_id", trip_id).execute().data
+        checklist = ctx.db.table("checklist").select("*").eq("trip_id", trip_id).execute().data
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(503, "Trip could not be loaded")
+    trip["itinerary"] = [
+        {"day": d, "activities": [
+            {"time": i["time"], "name": i.get("activity") or "Activity", "cost": i["cost"]}
+            for i in itinerary if i["day"] == d
+        ]} for d in sorted({i["day"] for i in itinerary})
+    ]
+    trip["budget"] = [{"category": row["category"], "amount": row["amount"]} for row in budget]
+    trip["checklist"] = [{"item": row["item"], "done": row["status"]} for row in checklist]
     trip["total_budget"] = trip.get("total_budget") or 5000
     trip["eco_impact"] = None
-    
     return trip
 
-@app.put("/trips/{trip_id}")
-def update_trip(trip_id: int, data: dict = Body(...)):
-    """
-    Updates the trip details in Supabase or local memory fallback
-    """
-    try:
-        supabase.table('itinerary').delete().eq('trip_id', trip_id).execute()
-        supabase.table('expenses').delete().eq('trip_id', trip_id).execute()
-        supabase.table('checklist').delete().eq('trip_id', trip_id).execute()
-        
-        if "itinerary" in data:
-            itin_inserts = []
-            for day in data["itinerary"]:
-                d_num = day.get("day", 1)
-                for act in day.get("activities", []):
-                    itin_inserts.append({
-                        "trip_id": trip_id,
-                        "day": d_num,
-                        "time": act.get("time", ""),
-                        "activity": act.get("name", "Unknown"),
-                        "cost": act.get("cost", 0)
-                    })
-            if itin_inserts:
-                supabase.table('itinerary').insert(itin_inserts).execute()
-                
-        if "budget" in data:
-            budget_inserts = []
-            for b in data["budget"]:
-                budget_inserts.append({
-                    "trip_id": trip_id,
-                    "category": b.get("category", "General"),
-                    "amount": b.get("amount", 0)
-                })
-            if budget_inserts:
-                supabase.table('expenses').insert(budget_inserts).execute()
-                
-        if "checklist" in data:
-            check_inserts = []
-            for c in data["checklist"]:
-                check_inserts.append({
-                    "trip_id": trip_id,
-                    "item": c.get("item", "Item"),
-                    "status": c.get("done", False)
-                })
-            if check_inserts:
-                supabase.table('checklist').insert(check_inserts).execute()
-    except Exception as e:
-        print("Supabase update_trip error, using local memory fallback:", e)
-        memory_db["itinerary"] = [i for i in memory_db["itinerary"] if i["trip_id"] != trip_id]
-        memory_db["expenses"] = [b for b in memory_db["expenses"] if b["trip_id"] != trip_id]
-        memory_db["checklist"] = [c for c in memory_db["checklist"] if c["trip_id"] != trip_id]
+class ActivityInput(BaseModel):
+    time: str = "10:00 AM"
+    name: str = Field(min_length=1, max_length=500)
+    cost: float = Field(default=0, ge=0, allow_inf_nan=False)
 
-        if "itinerary" in data:
-            for day in data["itinerary"]:
-                d_num = day.get("day", 1)
-                for act in day.get("activities", []):
-                    memory_db["itinerary"].append({
-                        "trip_id": trip_id,
-                        "day": d_num,
-                        "time": act.get("time", ""),
-                        "activity": act.get("name", "Unknown"),
-                        "cost": act.get("cost", 0)
-                    })
-        if "budget" in data:
-            for b in data["budget"]:
-                memory_db["expenses"].append({
-                    "trip_id": trip_id,
-                    "category": b.get("category", "General"),
-                    "amount": b.get("amount", 0)
-                })
-        if "checklist" in data:
-            for c in data["checklist"]:
-                memory_db["checklist"].append({
-                    "trip_id": trip_id,
-                    "item": c.get("item", "Item"),
-                    "status": c.get("done", False)
-                })
-            
+class DayInput(BaseModel):
+    day: int = Field(ge=0)
+    activities: list[ActivityInput] = Field(default_factory=list, max_length=500)
+
+class ExpenseInput(BaseModel):
+    category: str = Field(min_length=1, max_length=200)
+    amount: float = Field(default=0, ge=0, allow_inf_nan=False)
+
+class ChecklistInput(BaseModel):
+    item: str = Field(min_length=1, max_length=500)
+    done: bool = False
+
+class TripUpdate(BaseModel):
+    itinerary: Optional[list[DayInput]] = Field(default=None, max_length=365)
+    budget: Optional[list[ExpenseInput]] = Field(default=None, max_length=500)
+    checklist: Optional[list[ChecklistInput]] = Field(default=None, max_length=500)
+
+@app.put("/trips/{trip_id}")
+def update_trip(trip_id: int, data: TripUpdate, ctx: UserContext = Depends(require_user)):
+    try:
+        own_trip(ctx, trip_id)
+        # One database transaction: a bad insert cannot erase the previous rows.
+        ctx.db.rpc("replace_owned_trip_details", {
+            "p_trip_id": trip_id, "p_details": data.model_dump(exclude_none=True)
+        }).execute()
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(503, "Trip update failed; please retry")
     return {"status": "success", "message": "Trip updated"}
 
-@app.post("/generate-itinerary")
+@app.post("/generate-itinerary", dependencies=[Depends(require_user)])
 def generate_itinerary(prompt: str = Body(..., embed=True)):
     """
     Actual AI generation endpoint using Gemini.
@@ -369,15 +291,7 @@ def generate_itinerary(prompt: str = Body(..., embed=True)):
             "data": itinerary_data
         }
     except Exception as e:
-        import traceback
-        err = traceback.format_exc()
-        try:
-            with open("error_log.txt", "w") as f:
-                f.write(err)
-                if 'response' in locals():
-                    f.write("\n\nRAW RESPONSE:\n" + getattr(response, 'text', 'No text attr'))
-        except: pass
-        
+        # Do not persist raw prompts, responses or exception details.
         # Real-World Realistic Itinerary Generator
         print("Generating real-world accurate place & cost itinerary.")
         import re
@@ -656,57 +570,6 @@ def generate_itinerary(prompt: str = Body(..., embed=True)):
             "data": mock_data
         }
 
-@app.post("/ai/map-places")
-def ai_map_places(req: MapAIRequest):
-    """
-    AI endpoint to dynamically generate new map coordinates based on user requests (e.g. 'Show me cafes')
-    """
-    if not gemini_key:
-        raise HTTPException(status_code=500, detail="Gemini API Key is not configured")
-        
-    system_prompt = f"""
-    You are an expert map assistant. The user is traveling to {req.city}.
-    The user is asking: "{req.prompt}".
-    Generate exactly 3 real places that match this request in {req.city}.
-    Make sure the coordinates (latitude and longitude) are accurate for {req.city}.
-    Format EXACTLY as a JSON array (no markdown, just raw JSON):
-    [
-      {{"name": "Restaurant/Place Name", "lat": 15.5, "lng": 73.7, "visited": false}}
-    ]
-    """
-    
-    try:
-        response = model.generate_content(system_prompt)
-        places = json.loads(response.text)
-        return {"status": "success", "places": places}
-    except Exception as e:
-        print("AI Places error:", e)
-        # HACKATHON FALLBACK: Fetch real coordinates using Open-Meteo API dynamically!
-        import urllib.request
-        import urllib.parse
-        try:
-            url = "https://geocoding-api.open-meteo.com/v1/search?name=" + urllib.parse.quote(req.city) + "&count=1&format=json"
-            urll_req = urllib.request.Request(url, headers={'User-Agent': 'Traveloop/1.0'})
-            with urllib.request.urlopen(urll_req, timeout=5) as response:
-                data = json.loads(response.read().decode())
-                if "results" in data and len(data["results"]) > 0:
-                    lat = data["results"][0]["latitude"]
-                    lng = data["results"][0]["longitude"]
-                    # Add random offset for new places
-                    import random
-                    return {
-                        "status": "success",
-                        "places": [
-                            {"name": f"Recommended Spot 1 ({req.city})", "lat": lat + random.uniform(-0.02, 0.02), "lng": lng + random.uniform(-0.02, 0.02), "visited": False},
-                            {"name": f"Recommended Spot 2 ({req.city})", "lat": lat + random.uniform(-0.02, 0.02), "lng": lng + random.uniform(-0.02, 0.02), "visited": False}
-                        ]
-                    }
-        except Exception as ge:
-            print("Geocoding fallback failed:", ge)
-            
-        raise HTTPException(status_code=500, detail=f"AI mapping failed: {str(e)}")
-
-# --- SMART MAP GPS APIs ---
 MOCK_PLACES = {
     "goa": [
         {"name": "Baga Beach", "lat": 15.5553, "lng": 73.7517, "visited": False},
@@ -726,7 +589,7 @@ MOCK_PLACES = {
     ]
 }
 
-@app.get("/places")
+@app.get("/places", dependencies=[Depends(require_user)])
 def get_places(city: str):
     """Fetch nearby tourist places dynamically using Gemini AI"""
     
@@ -746,16 +609,13 @@ def get_places(city: str):
         places = json.loads(response.text)
         return places
     except Exception as e:
-        print("AI Places error:", e)
+        print("AI places failed")
         import urllib.request
         import urllib.parse
         import ssl
-        import json
         import re
         try:
             ctx = ssl.create_default_context()
-            ctx.check_hostname = False
-            ctx.verify_mode = ssl.CERT_NONE
             # Sanitize city to just the main name to improve geocoding success (e.g. 'Ooty In June' -> 'Ooty')
             clean_city = re.split(r'[, ]', city)[0].strip()
             if not clean_city: clean_city = city
@@ -774,21 +634,19 @@ def get_places(city: str):
                         {"name": f"Popular {city_title} Market", "lat": lat - 0.005, "lng": lng - 0.015, "visited": False}
                     ]
         except Exception as ge:
-            with open("error_log.txt", "w") as f:
-                f.write(f"Geocoding Error: {str(ge)}\n")
-            print("Geocoding fallback failed:", ge)
+            print("Geocoding fallback failed")
         city_lower = city.lower()
         for k, v in MOCK_PLACES.items():
             if city_lower in k or k in city_lower:
                 return v
         return MOCK_PLACES["goa"]
 
-@app.post("/route")
+@app.post("/route", dependencies=[Depends(require_user)])
 def generate_route(places: list = Body(...)):
     """Generate a route between places"""
     return {"route": "Use frontend routing machine"}
 
-@app.post("/ai/map-places")
+@app.post("/ai/map-places", dependencies=[Depends(require_user)])
 def ai_map_places(req: MapAIRequest):
     """Dynamically add new places based on natural language prompt"""
     system_prompt = f"""
@@ -804,17 +662,14 @@ def ai_map_places(req: MapAIRequest):
         places = json.loads(response.text)
         return {"status": "success", "places": places}
     except Exception as e:
-        print("AI Places error:", e)
+        print("AI places failed")
         import urllib.request
         import urllib.parse
         import ssl
-        import json
         import random
         import re
         try:
             ctx = ssl.create_default_context()
-            ctx.check_hostname = False
-            ctx.verify_mode = ssl.CERT_NONE
             clean_city = re.split(r'[, ]', req.city)[0].strip()
             if not clean_city: clean_city = req.city
             url = "https://geocoding-api.open-meteo.com/v1/search?name=" + urllib.parse.quote(clean_city) + "&count=1&format=json"
@@ -832,11 +687,11 @@ def ai_map_places(req: MapAIRequest):
                         ]
                     }
         except Exception as ge:
-            print("Geocoding fallback failed:", ge)
+            print("Geocoding fallback failed")
             
-        raise HTTPException(status_code=500, detail=f"AI mapping failed: {str(e)}")
+        raise HTTPException(status_code=500, detail="AI mapping failed")
 
-@app.get("/next-stop")
+@app.get("/next-stop", dependencies=[Depends(require_user)])
 def get_next_stop(lat: float, lng: float, city: str):
     """Find the nearest unvisited stop based on user GPS"""
     places = get_places(city)

@@ -24,5 +24,10 @@
       "src": "/(.*)",
       "dest": "frontend/$1"
     }
-  ]
+  ],
+  "git": {
+    "deploymentEnabled": {
+      "security/trip-access-control": false
+    }
+  }
 }

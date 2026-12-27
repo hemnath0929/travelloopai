@@ -72,3 +72,7 @@ ON public.trips FOR INSERT
 WITH CHECK (auth.uid() = user_id);
 
 -- Similarly set policies for other tables based on the user owning the parent trip.
+
+-- After this initial schema, apply migrations/001_trip_access_control.sql
+-- before enabling the application. It completes owner isolation and adds the
+-- transactional update function.

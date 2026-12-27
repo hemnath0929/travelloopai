@@ -1,0 +1,50 @@
+// Run in a disposable embedded PostgreSQL (PGlite), never production.
+// Install @electric-sql/pglite in a separate directory and set NODE_PATH.
+const { PGlite } = require('@electric-sql/pglite');
+const { readFileSync } = require('node:fs');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+(async () => {
+  const db = new PGlite();
+  const a = '11111111-1111-4111-8111-111111111111';
+  const b = '22222222-2222-4222-8222-222222222222';
+  let passed = 0;
+  const check = (v, m) => { assert(v, m); passed++; };
+  const reject = async (fn, label) => { await assert.rejects(fn,undefined,label); passed++; };
+  await db.exec(`create role anon; create role authenticated;
+    create schema auth; create table auth.users(id uuid primary key);
+    create function auth.uid() returns uuid language sql stable as
+    $$select nullif(current_setting('request.jwt.claim.sub', true),'')::uuid$$;
+    grant usage on schema auth to authenticated, anon;
+    insert into auth.users values ('${a}'), ('${b}');`);
+  const root = path.join(__dirname,'..');
+  await db.exec(readFileSync(path.join(root,'supabase_schema.sql'),'utf8'));
+  await db.exec(readFileSync(path.join(root,'migrations/001_trip_access_control.sql'),'utf8'));
+  await db.exec("set role authenticated");
+  await db.exec(`select set_config('request.jwt.claim.sub','${a}',false)`);
+  const tripA=(await db.query(`insert into public.trips(user_id,title,cities,start_date,end_date) values ('${a}','A','Ooty','2027-01-01','2027-01-02') returning id`)).rows[0].id;
+  await db.query("select public.replace_owned_trip_details($1,$2::jsonb)",[tripA,JSON.stringify({budget:[{category:'travel',amount:20}],checklist:[{item:'pass',done:false}],itinerary:[{day:0,activities:[{name:'walk',time:'10:00',cost:0}]}]})]);
+  check((await db.query('select * from public.expenses')).rows.length===1,'owner sees expense');
+  await reject(()=>db.query("select public.replace_owned_trip_details($1,$2::jsonb)",[tripA,JSON.stringify({budget:[{category:null,amount:20}]})]),'invalid write rejected');
+  check((await db.query('select * from public.expenses')).rows.length===1,'invalid write rolled back');
+  await db.query("select public.replace_owned_trip_details($1,$2::jsonb)",[tripA,JSON.stringify({checklist:[{item:'pass',done:true}]})]);
+  check((await db.query('select * from public.expenses')).rows.length===1,'partial update preserved expenses');
+  check((await db.query('select * from public.checklist')).rows[0].status===true,'own update succeeded');
+  await db.exec(`select set_config('request.jwt.claim.sub','${b}',false)`);
+  const tripB=(await db.query(`insert into public.trips(user_id,title,cities,start_date,end_date) values ('${b}','B','Coimbatore','2027-01-01','2027-01-02') returning id`)).rows[0].id;
+  check((await db.query('select * from public.trips')).rows.map(r=>r.id).join()===String(tripB),'B sees only own trip');
+  check((await db.query('select * from public.expenses')).rows.length===0,'B cannot read A expense');
+  check((await db.query('select * from public.itinerary')).rows.length===0,'B cannot read A itinerary');
+  check((await db.query('select * from public.checklist')).rows.length===0,'B cannot read A checklist');
+  await reject(()=>db.query("select public.replace_owned_trip_details($1,$2::jsonb)",[tripA,'{"budget":[]}']),'B cannot replace A');
+  await reject(()=>db.query('insert into public.expenses(trip_id,category,amount) values ($1,$2,$3)',[tripA,'foreign',10]),'B cannot insert to A');
+  await reject(()=>db.query(`insert into public.trips(user_id,title,cities,start_date,end_date) values ('${a}','wrong','x','2027-01-01','2027-01-02')`),'B cannot create as A');
+  await db.query('delete from public.trips where id=$1',[tripA]);
+  await db.exec(`select set_config('request.jwt.claim.sub','${a}',false)`);
+  check((await db.query('select * from public.trips where id=$1',[tripA])).rows.length===1,'B cannot delete A');
+  await db.exec("reset role; set role anon; select set_config('request.jwt.claim.sub','',false)");
+  await reject(()=>db.query('select * from public.trips'),'anon trip access denied');
+  await reject(()=>db.query('select public.replace_owned_trip_details($1,$2::jsonb)',[tripA,'{"budget":[]}']),'anon RPC denied');
+  console.log(`${passed} database access-control/transaction checks passed`);
+  await db.close();
+})().catch(e => { console.error(e); process.exitCode=1; });

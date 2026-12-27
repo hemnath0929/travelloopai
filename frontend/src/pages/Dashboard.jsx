@@ -48,11 +48,8 @@ export default function Dashboard({ session }) {
         const data = await apiCall('/trips');
         setTrips(data);
       } catch (error) {
-        console.log("Using mock data as backend might not be up yet.");
-        setTrips([
-          { id: 1, title: 'Summer in Paris', start_date: '2024-06-15', end_date: '2024-06-22', cities: 'Paris, France' },
-          { id: 2, title: 'Japan Explorer', start_date: '2024-09-10', end_date: '2024-09-25', cities: 'Tokyo, Kyoto, Osaka' }
-        ]);
+        setTrips([]);
+        alert("Trips could not be loaded. Please try again.");
       } finally {
         setLoading(false);
       }

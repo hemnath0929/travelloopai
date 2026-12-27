@@ -1,0 +1,124 @@
+import base64
+import json
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+from fastapi.testclient import TestClient
+import pytest
+from backend import main
+
+A = "11111111-1111-4111-8111-111111111111"
+B = "22222222-2222-4222-8222-222222222222"
+client = TestClient(main.app)
+sample = {"title":"Sample", "cities":"Ooty", "start_date":"2027-01-01","end_date":"2027-01-02"}
+headers = {"Authorization": "Bearer verified-test-token"}
+
+@pytest.fixture(autouse=True)
+def isolated(monkeypatch):
+    for name in ["SUPABASE_URL","SUPABASE_PUBLISHABLE_KEY","SUPABASE_ANON_KEY","SUPABASE_SERVICE_KEY","GEMINI_API_KEY"]:
+        monkeypatch.delenv(name, raising=False)
+    main.app.dependency_overrides.clear()
+    def deny_real(*args, **kwargs):
+        raise AssertionError("No real Supabase calls in tests")
+    monkeypatch.setattr(main, "create_client", deny_real)
+    yield
+    main.app.dependency_overrides.clear()
+
+def context(rows=None):
+    db = MagicMock()
+    query = db.table.return_value
+    query.select.return_value = query
+    query.eq.return_value = query
+    query.execute.return_value = SimpleNamespace(data=rows or [])
+    query.order.return_value = query
+    query.insert.return_value = query
+    main.app.dependency_overrides[main.require_user] = lambda: main.UserContext(A, db)
+    return db, query
+
+@pytest.mark.parametrize("method,path,body",[
+    ("GET","/trips",None),("GET","/trips/1",None),("POST","/create-trip",sample),
+    ("PUT","/trips/1",{"budget":[]}),("POST","/generate-itinerary",{"prompt":"sample"}),
+    ("GET","/places?city=Ooty",None),("POST","/ai/map-places",{"city":"Ooty","prompt":"cafes"}),
+    ("POST","/route",[]),("GET","/next-stop?lat=1&lng=2&city=Ooty",None)])
+def test_unauthenticated(method,path,body):
+    assert client.request(method,path,json=body).status_code == 401
+
+def test_reset_removed():
+    assert client.post("/clear-db").status_code == 404
+    assert "/clear-db" not in client.get("/openapi.json").json()["paths"]
+
+def test_mock_login_denied():
+    assert client.get("/trips",headers={"Authorization":"Bearer local-token-123"}).status_code == 401
+
+def test_missing_configuration_fails_closed():
+    assert client.get("/trips",headers=headers).status_code == 503
+
+@pytest.mark.parametrize("key", ["sb_secret_test", "header."+base64.urlsafe_b64encode(json.dumps({"role":"service_role"}).encode()).decode().rstrip("=")+".signature"])
+def test_privileged_key_rejected(monkeypatch,key):
+    monkeypatch.setenv("SUPABASE_URL","https://unit-test.invalid")
+    monkeypatch.setenv("SUPABASE_ANON_KEY",key)
+    assert client.get("/trips",headers=headers).status_code == 503
+
+def test_verified_token_binds_request_client(monkeypatch):
+    monkeypatch.setenv("SUPABASE_URL","https://unit-test.invalid")
+    monkeypatch.setenv("SUPABASE_PUBLISHABLE_KEY","sb_publishable_fake")
+    db=MagicMock()
+    db.auth.get_user.return_value=SimpleNamespace(user=SimpleNamespace(id=A))
+    monkeypatch.setattr(main,"create_client",lambda *_:db)
+    ctx=main.require_user("Bearer example")
+    assert ctx.user_id==A
+    db.auth.get_user.assert_called_once_with("example")
+    db.postgrest.auth.assert_called_once_with("example")
+
+def test_invalid_token_denied(monkeypatch):
+    monkeypatch.setenv("SUPABASE_URL","https://unit-test.invalid")
+    monkeypatch.setenv("SUPABASE_PUBLISHABLE_KEY","sb_publishable_fake")
+    db=MagicMock()
+    db.auth.get_user.side_effect=ValueError("expired")
+    monkeypatch.setattr(main,"create_client",lambda *_:db)
+    assert client.get("/trips",headers=headers).status_code==401
+    db.table.assert_not_called()
+
+def test_create_mismatch_denied():
+    db,_=context()
+    assert client.post("/create-trip",json={**sample,"user_id":B}).status_code==403
+    db.table.assert_not_called()
+
+def test_create_binds_verified_owner():
+    db,q=context([{"id":8}])
+    assert client.post("/create-trip",json=sample).json()["id"]==8
+    assert q.insert.call_args.args[0]["user_id"]==A
+
+def test_list_filters_owner():
+    db,q=context([{"id":8,"user_id":A}])
+    assert client.get("/trips").json()==[{"id":8,"user_id":A}]
+    q.eq.assert_called_once_with("user_id",A)
+
+def test_other_owner_or_missing_trip_never_read_children_or_mutate():
+    db,q=context()
+    assert client.get("/trips/99").status_code==404
+    assert client.put("/trips/99",json={"checklist":[]}).status_code==404
+    assert all(call.args==("trips",) for call in db.table.call_args_list)
+    db.rpc.assert_not_called()
+    q.delete.assert_not_called()
+
+def test_own_update_atomic_rpc_only_and_omitted_groups_preserved():
+    db,q=context([{"id":8,"user_id":A}])
+    assert client.put("/trips/8",json={"checklist":[{"item":"Passport","done":True}]}).status_code==200
+    db.rpc.assert_called_once_with("replace_owned_trip_details",{"p_trip_id":8,"p_details":{"checklist":[{"item":"Passport","done":True}]}})
+    q.delete.assert_not_called()
+
+def test_invalid_update_does_not_access_db():
+    db,_=context([{"id":8,"user_id":A}])
+    assert client.put("/trips/8",json={"budget":[{"category":"test","amount":-1}]}).status_code==422
+    db.table.assert_not_called()
+
+def test_db_failure_no_fake_success():
+    db,q=context()
+    q.execute.side_effect=RuntimeError("DB offline")
+    assert client.get("/trips").status_code==503
+    assert client.post("/create-trip",json=sample).status_code==503
+
+def test_write_failure_no_fake_success():
+    db,q=context([{"id":8,"user_id":A}])
+    db.rpc.return_value.execute.side_effect=RuntimeError("DB offline")
+    assert client.put("/trips/8",json={"budget":[]}).status_code==503

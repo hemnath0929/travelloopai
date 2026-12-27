@@ -108,7 +108,7 @@ export default function TripDetails({ session }) {
         method: 'PUT',
         body: JSON.stringify(updatedTrip)
       });
-    } catch (e) { console.error("Failed to save trip state", e); }
+    } catch (e) { alert("Changes could not be saved. Please reload and retry."); }
   };
 
   const toggleChecklist = (idx) => {
@@ -156,12 +156,8 @@ export default function TripDetails({ session }) {
     if (!trip || !trip.cities) return;
     setAiLoading(true);
     try {
-      const { API_URL } = await import('../services/api');
-      const res = await fetch(`${API_URL}/generate-itinerary`, {
+      const data = await apiCall('/generate-itinerary', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json'
-        },
         body: JSON.stringify({ 
           prompt: `Generate a highly detailed trip plan for ${trip.cities} from ${trip.start_date} to ${trip.end_date}. 
                    Origin: ${trip.origin || 'Coimbatore'}. 
@@ -172,9 +168,7 @@ export default function TripDetails({ session }) {
                    CRITICAL: Include REAL SPECIFIC HOTEL NAMES and REAL FAMOUS ATTRACTIONS (e.g. Taj Hotel, Senso-ji Temple, Marina Beach, Eiffel Tower, etc.). Do not use generic repetitious names.` 
         })
       });
-      const data = await res.json();
-      
-      if (res.ok && data.status === 'success' && data.data) {
+      if (data.status === 'success' && data.data) {
         const updatedTrip = { 
           ...trip, 
           itinerary: data.data.itinerary,
@@ -323,25 +317,8 @@ export default function TripDetails({ session }) {
         const data = await apiCall(`/trips/${id}`);
         setTrip(data);
       } catch (error) {
-        // Fallback mock
-        setTrip({
-          id, title: 'Summer Eurotrip', cities: 'Paris, Rome', start_date: '2024-06-15', end_date: '2024-06-25',
-          itinerary: [
-            { day: 1, activities: [{ time: '10:00 AM', name: 'Eiffel Tower Visit', cost: 30 }, { time: '02:00 PM', name: 'Louvre Museum', cost: 20 }] },
-            { day: 2, activities: [{ time: '09:00 AM', name: 'Train to Rome', cost: 120 }] }
-          ],
-          budget: [
-            { category: 'Hotel', amount: 500 }, { category: 'Food', amount: 300 }, { category: 'Travel', amount: 200 }
-          ],
-          checklist: [
-            { item: 'Passport', done: false }, { item: 'Camera', done: true }, { item: 'Sunglasses', done: false }
-          ],
-          eco_impact: {
-            co2_kg: 420,
-            eco_score: "B+",
-            tips: ["Travel by train instead of flying locally", "Stay in an eco-certified hotel"]
-          }
-        });
+        setTrip(null);
+        console.error("Trip could not be loaded", error);
       } finally {
         setLoading(false);
       }
@@ -397,7 +374,8 @@ export default function TripDetails({ session }) {
     }
   }, [trip?.cities]);
 
-  if (loading || !trip) return <div className="p-10 text-center animate-pulse">Loading trip details...</div>;
+  if (loading) return <div className="p-10 text-center animate-pulse">Loading trip details...</div>;
+  if (!trip) return <div className="p-10 text-center">Trip unavailable. It may not exist or you may not have access.</div>;
 
   const COLORS = ['#14b8a6', '#f59e0b', '#3b82f6', '#ef4444'];
   const currency = getCurrencySymbol(trip.cities);
