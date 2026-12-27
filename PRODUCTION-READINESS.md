@@ -12,22 +12,21 @@
   authenticated `POST /planner/day` is an engine entry point, not a real-place
   verification service. Source references are supplied data and are not proof.
 - AI drafts have bounded, validated output; no fabricated fallback on failures.
-  Map/route requests are unavailable until a verified provider is integrated.
+  Map/route adapter uses Geoapify and fails closed without approved configuration; fixture-only verification, not live coverage sign-off.
 - No false public sharing; private trip link and PDF copy only.
 - Prevent text injection in map popups; stop GPS watcher; no fabricated pins.
 
 - Mobile-friendly manual day planner UI with source inputs, exclusion reasons, and copyable schedule; it does not automatically replace saved itinerary.
 - Separate owner-scoped actual expense ledger (migration 003), duplicate-request protection, explicit trip currency and per-currency totals. No automatic conversion.
 
+- Configurable, bounded server-side geocoding, Places and Routing adapter; explicit city match, categories, provider-backed coordinates, route time/distance and geometry. No AI-generated positions or straight-line fallback. Opening hours and fees remain unknown.
+- Leaflet bundled locally; separate restricted browser tile key; required attribution, explicit GPS consent and cleanup. Visited marks exclude stops from the next manually requested route.
+- Google Gen AI SDK with explicit model and JSON response; pinned Python dependency lock, React Router and frontend dependency updates, local release-check script.
+
 ## Remaining before public release
 1. **Staging/security**: separate Supabase project, backups, apply migrations 001, 002
-   and 003, test login and two-user isolation with real sessions. Resolve current
-   Gemini SDK/model support, lock dependencies, run vulnerability checks and
-   implement rate limits, timeouts and structured logs without personal data.
-2. **Provider selection**: choose licensed places, hours and routing providers
-   compatible with Leaflet and the intended budget. Do not use public demo
-   routing endpoints for production. Keep place provenance, uncertainty,
-   timezone and source freshness. Do not reuse existing keys blindly.
+   and 003, test login and two-user isolation with real sessions. Confirm configured Gemini model and actual account access. Complete a distributed rate/quota limiter and structured monitoring without personal data.
+2. **Provider selection**: Geoapify documented support for Leaflet, places and routing is implemented; confirm a staging key, quota, terms, actual coverage and attribution. Opening-hours and price evidence are not automatically available. Use independent verified sources. Keep provenance and uncertainty; do not use public demo routing endpoints or reuse keys blindly.
 3. **Planner**: integrate providers into deterministic validator, departure and
    return times, overnight stays, timezone-aware multi-day schedules, transit,
    meal/rest breaks, costs and re-planning. AI ranks known candidates rather
@@ -45,6 +44,13 @@
 7. **Release**: user reviews staged version, schema migration plan and rollback
    before merge/deployment. No live database change or production release from
    this review branch.
+
+## Provider documentation
+- [Geocoding](https://apidocs.geoapify.com/docs/geocoding/forward-geocoding/)
+- [Places](https://apidocs.geoapify.com/docs/places/)
+- [Routing](https://apidocs.geoapify.com/docs/routing/)
+- [Leaflet tiles and attribution](https://apidocs.geoapify.com/docs/maps/map-tiles/)
+- [Terms and quota](https://www.geoapify.com/pricing/)
 
 ## Acceptance example (fictional)
 A day from 09:00 to 12:30 at a hub: Gallery 09:20–10:05, Garden 10:30–11:30,

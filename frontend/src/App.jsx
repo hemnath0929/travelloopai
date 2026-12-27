@@ -1,14 +1,14 @@
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
-import { useState, useEffect } from 'react';
+import { useState, useEffect, lazy, Suspense } from 'react';
 import { supabase } from './services/supabase';
 
 // Pages
 import Auth from './pages/Auth';
-import Dashboard from './pages/Dashboard';
-import CreateTrip from './pages/CreateTrip';
-import TripDetails from './pages/TripDetails';
-import Community from './pages/Community';
-import Profile from './pages/Profile';
+const Dashboard = lazy(() => import('./pages/Dashboard'));
+const CreateTrip = lazy(() => import('./pages/CreateTrip'));
+const TripDetails = lazy(() => import('./pages/TripDetails'));
+const Community = lazy(() => import('./pages/Community'));
+const Profile = lazy(() => import('./pages/Profile'));
 import Navbar from './components/Navbar';
 
 function App() {
@@ -16,15 +16,14 @@ function App() {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    supabase.auth.getSession().then(({ data: { session } }) => {
-      setSession(session);
-      setLoading(false);
-    });
+    let active=true;
+    supabase.auth.getSession().then(({data}) => {if(active)setSession(data?.session||null);})
+      .catch(()=>{if(active)setSession(null);}).finally(()=>{if(active)setLoading(false);});
 
     const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
       setSession(session);
     });
-    return () => subscription.unsubscribe();
+    return () => { active=false; subscription.unsubscribe(); };
   }, []);
 
   if (loading) {
@@ -44,14 +43,17 @@ function App() {
         <div className="relative z-10 flex flex-col min-h-screen">
           {session && <Navbar />}
           <main className="flex-1">
+            <Suspense fallback={<div className="p-8 text-center" role="status">Loading page…</div>}>
             <Routes>
-              <Route path="/" element={!session ? <Auth /> : <Navigate to="/dashboard" />} />
-              <Route path="/dashboard" element={session ? <Dashboard session={session} /> : <Navigate to="/" />} />
-              <Route path="/community" element={session ? <Community session={session} /> : <Navigate to="/" />} />
-              <Route path="/profile" element={session ? <Profile session={session} /> : <Navigate to="/" />} />
-              <Route path="/create-trip" element={session ? <CreateTrip session={session} /> : <Navigate to="/" />} />
-              <Route path="/trip/:id" element={session ? <TripDetails session={session} /> : <Navigate to="/" />} />
+              <Route path="/" element={!session ? <Auth /> : <Navigate to="/dashboard" replace />} />
+              <Route path="/dashboard" element={session ? <Dashboard session={session} /> : <Navigate to="/" replace />} />
+              <Route path="/community" element={session ? <Community session={session} /> : <Navigate to="/" replace />} />
+              <Route path="/profile" element={session ? <Profile session={session} /> : <Navigate to="/" replace />} />
+              <Route path="/create-trip" element={session ? <CreateTrip session={session} /> : <Navigate to="/" replace />} />
+              <Route path="/trip/:id" element={session ? <TripDetails session={session} /> : <Navigate to="/" replace />} />
+              <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
+            </Suspense>
           </main>
         </div>
       </div>

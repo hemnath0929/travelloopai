@@ -1,412 +1,101 @@
-import { useEffect, useState, useRef } from 'react';
-import { Navigation, MapPin, CheckCircle, ExternalLink } from 'lucide-react';
-import { apiCall } from '../services/api';
+import {useEffect,useRef,useState} from 'react';
+import L from 'leaflet';
+import 'leaflet/dist/leaflet.css';
+import {apiCall} from '../services/api';
 
-export default function SmartMap({ city }) {
-  const mapRef = useRef(null);
-  const [map, setMap] = useState(null);
-  const [mapError, setMapError] = useState('');
-  const watchId = useRef(null);
-  const stopTracking = () => {
-    if (watchId.current !== null) navigator.geolocation.clearWatch(watchId.current);
-    watchId.current = null;
-    setTracking(false);
-  };
-  useEffect(() => () => { if (watchId.current !== null) navigator.geolocation.clearWatch(watchId.current); }, []);
-  const [places, setPlaces] = useState([]);
-  const [userLoc, setUserLoc] = useState(null);
-  const [nextStops, setNextStops] = useState({ next: null, nextNext: null });
-  const [tracking, setTracking] = useState(false);
-  const [aiPrompt, setAiPrompt] = useState("");
-  const [aiLoading, setAiLoading] = useState(false);
-  const [selectedPlace, setSelectedPlace] = useState(null);
-  const userMarkerRef = useRef(null);
-  const routingControlRef = useRef(null);
+const categories=[['sights','Sights'],['food','Restaurants & cafés'],['hotel','Hotels'],['parks','Parks'],['museums','Museums']];
+const attribution='Powered by <a href="https://www.geoapify.com/">Geoapify</a> | © <a href="https://openmaptiles.org/">OpenMapTiles</a> | © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors';
+function validPoint(p){return p&&Number.isFinite(p.lat)&&Number.isFinite(p.lng)&&Math.abs(p.lat)<=90&&Math.abs(p.lng)<=180;}
+function describeError(e){return e.status===422?'City or route is uncertain. Refine the city, state and country.':e.status===404?'No matching city or route found. Try different inputs.':e.status===429?'Location service rate limit reached. Retry later.':'Location service unavailable. No invented map results will be shown.';}
 
-  // Update real-time route when tracking
-  useEffect(() => {
-    if (tracking && userLoc && nextStops.next && routingControlRef.current) {
-       routingControlRef.current.setWaypoints([
-          window.L.latLng(userLoc.lat, userLoc.lng),
-          window.L.latLng(nextStops.next.lat, nextStops.next.lng)
-       ]);
-    } else if (!tracking && places.length > 0 && routingControlRef.current) {
-       routingControlRef.current.setWaypoints(places.map(l => window.L.latLng(l.lat, l.lng)));
-    }
-  }, [tracking, userLoc, nextStops.next, places]);
-
-  useEffect(() => {
-    const fetchPlaces = async () => {
-      try {
-        const data = await apiCall(`/places?city=${encodeURIComponent(city)}`);
-        setPlaces(data);
-        initMap(data);
-      } catch (error) {
-        setMapError("Verified place data is unavailable. No unverified map pins are shown.");
-      }
-    };
-
-    if (!window.L) {
-      // Dynamically load Leaflet
-      const link = document.createElement('link');
-      link.rel = 'stylesheet';
-      link.href = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';
-      document.head.appendChild(link);
-
-      const script = document.createElement('script');
-      script.src = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';
-      script.async = true;
-      
-      script.onload = () => {
-         // Load Routing Machine after Leaflet
-         const link2 = document.createElement('link');
-         link2.rel = 'stylesheet';
-         link2.href = 'https://unpkg.com/leaflet-routing-machine@3.2.12/dist/leaflet-routing-machine.css';
-         document.head.appendChild(link2);
-
-         const script2 = document.createElement('script');
-         script2.src = 'https://unpkg.com/leaflet-routing-machine@3.2.12/dist/leaflet-routing-machine.js';
-         script2.async = true;
-         script2.onload = () => fetchPlaces();
-         document.body.appendChild(script2);
-      };
-      
-      document.body.appendChild(script);
-    } else {
-      fetchPlaces();
-    }
-  }, [city]);
-
-  // Frontend calculation for next stops ensures instantaneous UI updates when "Mark as Visited" is clicked
-  useEffect(() => {
-    if (!userLoc || places.length === 0) return;
-    
-    const unvisited = places.filter(p => !p.visited);
-    if (unvisited.length === 0) {
-      setNextStops({ next: null, nextNext: null });
-      return;
-    }
-    
-    // Sort unvisited places by distance from user
-    const sorted = [...unvisited].sort((a, b) => {
-      const distA = Math.hypot(a.lat - userLoc.lat, a.lng - userLoc.lng);
-      const distB = Math.hypot(b.lat - userLoc.lat, b.lng - userLoc.lng);
-      return distA - distB;
+export default function SmartMap({city,request=apiCall}) {
+  const [query,setQuery]=useState(city||''),[category,setCategory]=useState('sights');
+  const [result,setResult]=useState(null),[selected,setSelected]=useState([]),[visited,setVisited]=useState([]);
+  const [route,setRoute]=useState(null),[mode,setMode]=useState('drive'),[busy,setBusy]=useState(false),[error,setError]=useState('');
+  const [gps,setGps]=useState(null),[tracking,setTracking]=useState(false),[startGps,setStartGps]=useState(false),[tileError,setTileError]=useState(false);
+  const mapEl=useRef(null),mapRef=useRef(null),markerLayer=useRef(null),routeLayer=useRef(null),gpsLayer=useRef(null),watch=useRef(null),pending=useRef(null);
+  const tileKey=import.meta.env.VITE_GEOAPIFY_PUBLIC_TILE_KEY;
+  const stopGps=()=>{if(watch.current!==null)navigator.geolocation.clearWatch(watch.current);watch.current=null;setTracking(false);setGps(null);setStartGps(false);setRoute(null);};
+  useEffect(()=>()=>{if(watch.current!==null)navigator.geolocation.clearWatch(watch.current);pending.current?.abort();},[]);
+  useEffect(()=>{
+    if(!result||!mapEl.current)return;
+    const map=L.map(mapEl.current,{scrollWheelZoom:false}).setView([result.location.lat,result.location.lng],12);
+    mapRef.current=map;markerLayer.current=L.layerGroup().addTo(map);routeLayer.current=L.layerGroup().addTo(map);gpsLayer.current=L.layerGroup().addTo(map);
+    if(tileKey){const tiles=L.tileLayer('https://maps.geoapify.com/v1/tile/osm-bright/{z}/{x}/{y}.png?apiKey='+encodeURIComponent(tileKey),{maxZoom:20,attribution});tiles.on('tileerror',()=>setTileError(true));tiles.addTo(map);}
+    else map.attributionControl.addAttribution(attribution);
+    return ()=>{map.remove();mapRef.current=null;markerLayer.current=null;routeLayer.current=null;gpsLayer.current=null;};
+  },[result,tileKey]);
+  useEffect(()=>{
+    const map=mapRef.current,layer=markerLayer.current;if(!map||!layer||!result)return;
+    layer.clearLayers();
+    const places=result.places.filter(validPoint);
+    places.forEach(p=>{
+      const marker=L.circleMarker([p.lat,p.lng],{radius:8,color:selected.includes(p.id)?'#047857':'#2563eb',fillOpacity:.8}).addTo(layer);
+      const popup=document.createElement('span');popup.textContent=p.name;marker.bindPopup(popup);
     });
-
-    setNextStops({ next: sorted[0], nextNext: sorted[1] || null });
-  }, [places, userLoc]);
-
-  const initMap = (locations) => {
-    if (!window.L || !mapRef.current) return;
-    
-    // Clean up previous map instance if it exists
-    if (mapRef.current._leaflet_id) {
-       mapRef.current.outerHTML = `<div id="map-container" class="w-full h-full rounded-[1.25rem] bg-gray-100 z-10"></div>`;
-       mapRef.current = document.getElementById('map-container');
-    }
-    
-    const center = locations.length > 0 ? [locations[0].lat, locations[0].lng] : [15.5553, 73.7517];
-    const lmap = window.L.map(mapRef.current).setView(center, 12);
-    
-    const MAPTILER_KEY = 'FNvslpuMrSnUOZJAadiQ';
-    
-    // MapTiler High Definition Tile Layers
-    const streetsLayer = window.L.tileLayer(`https://api.maptiler.com/maps/streets-v2/{z}/{x}/{y}.png?key=${MAPTILER_KEY}`, {
-      attribution: '&copy; <a href="https://www.maptiler.com/copyright/">MapTiler</a> &copy; OpenStreetMap',
-      maxZoom: 19
-    });
-    
-    const satelliteLayer = window.L.tileLayer(`https://api.maptiler.com/maps/hybrid/{z}/{x}/{y}.jpg?key=${MAPTILER_KEY}`, {
-      attribution: '&copy; <a href="https://www.maptiler.com/copyright/">MapTiler</a> Satellite',
-      maxZoom: 19
-    });
-
-    const outdoorLayer = window.L.tileLayer(`https://api.maptiler.com/maps/outdoor-v2/{z}/{x}/{y}.png?key=${MAPTILER_KEY}`, {
-      attribution: '&copy; <a href="https://www.maptiler.com/copyright/">MapTiler</a> Outdoors',
-      maxZoom: 19
-    });
-
-    // Add default MapTiler Streets layer
-    streetsLayer.addTo(lmap);
-
-    // MapTiler Layer Control Switcher
-    window.L.control.layers({
-      "🗺️ HD Streets (MapTiler)": streetsLayer,
-      "🛰️ 3D Satellite Hybrid": satelliteLayer,
-      "⛰️ Outdoor Terrain": outdoorLayer
-    }).addTo(lmap);
-    
-    setMap(lmap);
-
-    // Helper to get emoji based on place name
-    const getIconHTML = (name) => {
-       const lowerName = (name || '').toLowerCase();
-       let emoji = '📍'; // Default Map Pin
-       if (lowerName.includes('flight') || lowerName.includes('airport') || lowerName.includes('terminal')) emoji = '✈️';
-       else if (lowerName.includes('restaurant') || lowerName.includes('food') || lowerName.includes('cafe') || lowerName.includes('dining') || lowerName.includes('bar')) emoji = '🍽️';
-       else if (lowerName.includes('hotel') || lowerName.includes('stay') || lowerName.includes('resort') || lowerName.includes('villa')) emoji = '🏨';
-       else if (lowerName.includes('park') || lowerName.includes('garden') || lowerName.includes('nature') || lowerName.includes('forest')) emoji = '🌳';
-       else if (lowerName.includes('museum') || lowerName.includes('art') || lowerName.includes('gallery') || lowerName.includes('temple') || lowerName.includes('church')) emoji = '🏛️';
-       else if (lowerName.includes('beach') || lowerName.includes('sea') || lowerName.includes('coast') || lowerName.includes('ocean')) emoji = '🏖️';
-       else if (lowerName.includes('train') || lowerName.includes('station') || lowerName.includes('railway')) emoji = '🚂';
-       else if (lowerName.includes('mountain') || lowerName.includes('hike') || lowerName.includes('peak')) emoji = '⛰️';
-       else if (lowerName.includes('shop') || lowerName.includes('mall') || lowerName.includes('market')) emoji = '🛍️';
-       
-       return `<div style="font-size: 16px; display: flex; align-items: center; justify-content: center; width: 32px; height: 32px; background: white; border-radius: 50%; border: 2px solid #3b82f6; box-shadow: 0 4px 6px -1px rgba(0,0,0,0.2);">${emoji}</div>`;
-    };
-
-    // Draw Destination Markers
-    locations.forEach((loc, idx) => {
-      const customIcon = window.L.divIcon({
-        html: getIconHTML(loc.name),
-        className: 'custom-leaflet-icon',
-        iconSize: [32, 32],
-        iconAnchor: [16, 16], // Anchor in center
-        popupAnchor: [0, -16]
-      });
-      const marker = window.L.marker([loc.lat, loc.lng], { icon: customIcon }).addTo(lmap);
-      const popup = document.createElement('b');
-      popup.textContent = `${idx + 1}. ${loc.name}`;
-      marker.bindPopup(popup);
-      marker.on('click', () => setSelectedPlace(loc));
-    });
-
-    // Draw Real Road Directions (Google Maps style) using OSRM
-    if (window.L.Routing) {
-      if (routingControlRef.current) {
-         lmap.removeControl(routingControlRef.current);
-      }
-      const waypoints = locations.map(l => window.L.latLng(l.lat, l.lng));
-      routingControlRef.current = window.L.Routing.control({
-        waypoints: waypoints,
-        routeWhileDragging: false,
-        addWaypoints: false,
-        show: false, // Hide the text instructions box
-        createMarker: function() { return null; }, // We already drew custom markers above
-        lineOptions: {
-          styles: [{color: '#3b82f6', opacity: 0.8, weight: 6}]
-        }
-      }).addTo(lmap);
-    } else {
-      // Fallback to straight line if routing machine failed to load
-      const routeCoords = locations.map(l => [l.lat, l.lng]);
-      window.L.polyline(routeCoords, {color: '#3b82f6', weight: 4, dashArray: '5, 10'}).addTo(lmap);
-    }
+    if(places.length)map.fitBounds(places.map(p=>[p.lat,p.lng]),{padding:[24,24],maxZoom:15});
+  },[result,selected]);
+  useEffect(()=>{
+    const layer=routeLayer.current;if(!layer)return;layer.clearLayers();if(route?.geometry)L.geoJSON(route.geometry,{style:{color:'#0d9488',weight:5}}).addTo(layer);
+  },[route,result]);
+  useEffect(()=>{
+    const layer=gpsLayer.current;if(!layer)return;layer.clearLayers();if(validPoint(gps)){L.circleMarker([gps.lat,gps.lng],{radius:8,color:'#dc2626',fillOpacity:1}).addTo(layer).bindTooltip('Your location');}
+  },[gps,result]);
+  const run=async(fn)=>{
+    if(busy)return;const controller=new AbortController();pending.current?.abort();pending.current=controller;setBusy(true);setError('');
+    try{await fn(controller.signal);}catch(e){if(e.name!=='AbortError')setError(describeError(e));}
+    finally{if(pending.current===controller){pending.current=null;setBusy(false);}}
   };
-
-  const startTracking = () => {
-    if (!navigator.geolocation) {
-      alert("Geolocation is not supported by your browser");
-      return;
-    }
-
-    setTracking(true);
-    
-    // Watch position
-    if (watchId.current !== null) return;
-    watchId.current = navigator.geolocation.watchPosition(
-      async (position) => {
-        const lat = position.coords.latitude;
-        const lng = position.coords.longitude;
-        setUserLoc({ lat, lng });
-
-        // Update Map Marker
-        if (map && window.L) {
-          if (!userMarkerRef.current) {
-             userMarkerRef.current = window.L.circleMarker([lat, lng], {
-               radius: 8,
-               fillColor: "#ef4444",
-               color: "#ffffff",
-               weight: 2,
-               opacity: 1,
-               fillOpacity: 1
-             }).addTo(map);
-             userMarkerRef.current.bindPopup("<b>You are here</b>").openPopup();
-          } else {
-             userMarkerRef.current.setLatLng([lat, lng]);
-          }
-          map.panTo([lat, lng]);
-        }
-      },
-      () => { setMapError("Location access unavailable."); stopTracking(); },
-      { enableHighAccuracy: true, maximumAge: 10000, timeout: 5000 }
-    );
+  const search=e=>{e.preventDefault();setResult(null);setSelected([]);setVisited([]);setRoute(null);setTileError(false);run(async signal=>{
+    const data=await request('/places?city='+encodeURIComponent(query.trim())+'&category='+category,{signal});
+    if(!validPoint(data?.location)||typeof data.location.label!=='string'||!Array.isArray(data.places)||data.places.some(p=>!validPoint(p)||typeof p.name!=='string'||typeof p.id!=='string'))throw Error('Invalid response');
+    setResult(data);
+  });};
+  const toggle=id=>{setRoute(null);setSelected(ids=>ids.includes(id)?ids.filter(x=>x!==id):ids.length<7?[...ids,id]:ids);};
+  const calculate=()=>{setRoute(null);run(async signal=>{
+    const points=selected.filter(id=>!visited.includes(id)).map(id=>result.places.find(p=>p.id===id)).filter(Boolean).map(p=>({lat:p.lat,lng:p.lng}));
+    // GPS is only transmitted on this explicit route request.
+    if(startGps&&validPoint(gps))points.unshift({lat:gps.lat,lng:gps.lng});
+    const data=await request('/route',{method:'POST',signal,body:JSON.stringify({points,mode})});
+    if(!Number.isFinite(data?.distance_m)||!Number.isFinite(data?.duration_seconds)||!data.geometry)throw Error('Invalid route response');setRoute(data);
+  });};
+  const startTracking=()=>{
+    if(!navigator.geolocation){setError('Location unavailable in this browser.');return;}
+    if(watch.current!==null)return;
+    setError('');setTracking(true);
+    watch.current=navigator.geolocation.watchPosition(pos=>setGps({lat:pos.coords.latitude,lng:pos.coords.longitude}),
+      ()=>{setError('Location permission or GPS unavailable.');stopGps();},{enableHighAccuracy:false,maximumAge:10000,timeout:10000});
   };
-
-  const markVisited = (placeName) => {
-    // Update local state so the useEffect recalculates the next stop immediately
-    setPlaces(prev => prev.map(p => p.name === placeName ? { ...p, visited: true } : p));
-  };
-
-  const handleAiMapSubmit = async (e) => {
-    e.preventDefault();
-    if (!aiPrompt.trim()) return;
-    setAiLoading(true);
-    try {
-      const res = await apiCall('/ai/map-places', {
-        method: 'POST',
-        body: JSON.stringify({ city, prompt: aiPrompt })
-      });
-      if (res && res.status === 'success' && res.places) {
-        setPlaces(prev => [...prev, ...res.places]);
-        setAiPrompt("");
-        initMap([...places, ...res.places]);
-      } else {
-        throw new Error("Invalid response from map server");
-      }
-    } catch (error) {
-      setMapError("Verified place search is unavailable. No pins were added.");
-    } finally {
-      setAiLoading(false);
-    }
-  };
-
-  return (
-    <div className="flex flex-col md:flex-row gap-6">
-      {/* Sidebar for Tracking Info */}
-      <div className="w-full md:w-1/3 space-y-4">
-        <div className="glass p-6 rounded-2xl shadow-sm border border-brand-100">
-          <h3 className="font-bold text-xl text-gray-900 mb-4 flex items-center gap-2">
-            <Navigation className="text-brand-600" /> Live GPS Tracking
-          </h3>
-          
-          {!tracking ? (
-            <button onClick={startTracking} disabled={!map || !places.length} className="w-full bg-brand-600 text-white font-bold py-3 rounded-xl shadow-md hover:bg-brand-700 transition">
-              Start Tracking Route
-            </button>
-          ) : (
-            <div className="space-y-6 animate-fade-in">
-              <div className="bg-red-50 text-red-600 p-4 rounded-xl border border-red-100 flex items-center gap-3">
-                <span className="relative flex h-4 w-4">
-                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-red-400 opacity-75"></span>
-                  <span className="relative inline-flex rounded-full h-4 w-4 bg-red-500"></span>
-                </span>
-                <span className="font-semibold text-sm">GPS Active & Tracking</span>
-                <button type="button" onClick={stopTracking} className="ml-auto underline">Stop</button>
-              </div>
-
-              {nextStops.next && (
-                <div className="bg-brand-50 p-4 rounded-xl border border-brand-100">
-                  <p className="text-xs font-bold text-brand-500 uppercase mb-1">➡ Next Stop</p>
-                  <p className="font-bold text-gray-900 text-lg mb-3">{nextStops.next.name}</p>
-                  <div className="flex gap-2 mt-2">
-                    <button onClick={() => markVisited(nextStops.next.name)} className="flex-1 bg-white border border-brand-200 text-brand-600 text-sm font-bold py-2 rounded-lg hover:bg-brand-100 transition flex items-center justify-center gap-1">
-                      <CheckCircle className="w-4 h-4"/> Mark Visited
-                    </button>
-                    {userLoc && (
-                      <a 
-                        href={`https://www.google.com/maps/dir/?api=1&origin=${userLoc.lat},${userLoc.lng}&destination=${nextStops.next.lat},${nextStops.next.lng}`} 
-                        target="_blank" 
-                        rel="noreferrer"
-                        className="bg-brand-600 text-white text-sm font-bold px-4 py-2 rounded-lg hover:bg-brand-700 transition flex items-center justify-center shadow-sm whitespace-nowrap"
-                        title="Navigate in Google Maps"
-                      >
-                        <ExternalLink className="w-4 h-4" /> Go
-                      </a>
-                    )}
-                  </div>
-                </div>
-              )}
-
-              {nextStops.nextNext && (
-                <div className="bg-gray-50 p-4 rounded-xl border border-gray-100 opacity-70">
-                  <p className="text-xs font-bold text-gray-500 uppercase mb-1">➡ Up Next</p>
-                  <p className="font-bold text-gray-700">{nextStops.nextNext.name}</p>
-                </div>
-              )}
-
-              {!nextStops.next && places.length > 0 && places.every(p => p.visited) && (
-                <div className="bg-green-50 p-6 rounded-xl border border-green-200 text-center animate-fade-in shadow-sm">
-                  <div className="w-12 h-12 bg-green-100 text-green-600 rounded-full flex items-center justify-center mx-auto mb-3">
-                    <CheckCircle className="w-6 h-6" />
-                  </div>
-                  <h4 className="font-bold text-green-800 text-lg mb-1">Journey Complete!</h4>
-                  <p className="text-green-600 text-sm mb-4">You have visited all locations on your itinerary.</p>
-                  <button 
-                    onClick={() => {
-                      alert("Trip Ended Successfully! Great job finishing your itinerary.");
-                      stopTracking();
-                    }} 
-                    className="w-full bg-green-600 text-white font-bold py-3 rounded-xl shadow-md hover:bg-green-700 transition active:scale-95"
-                  >
-                    Finish Travel
-                  </button>
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-
-        {selectedPlace && (
-          <div className="glass p-6 rounded-2xl shadow-lg border border-brand-200 animate-fade-in relative overflow-hidden bg-white/80 backdrop-blur-md">
-             <button onClick={() => setSelectedPlace(null)} className="absolute top-4 right-4 text-gray-500 hover:text-gray-900 bg-gray-100 hover:bg-gray-200 rounded-full w-8 h-8 flex items-center justify-center font-bold transition">✕</button>
-             <h4 className="font-bold text-xl text-gray-900 mb-3 pr-6 leading-tight">{selectedPlace.name}</h4>
-             <div className="h-40 w-full rounded-xl overflow-hidden mb-4 shadow-sm border border-gray-100 relative group">
-               <div className="absolute inset-0 bg-black/10 group-hover:bg-transparent transition-colors z-10 pointer-events-none"></div>
-               <img src={`https://picsum.photos/seed/${encodeURIComponent(selectedPlace.name)}/400/200`} className="w-full h-full object-cover transform group-hover:scale-105 transition-transform duration-700" alt={selectedPlace.name} />
-             </div>
-             <p className="text-sm text-gray-600 mb-5 leading-relaxed">
-               Ready to explore <b>{selectedPlace.name}</b>? This location has been marked on your personalized itinerary.
-             </p>
-             <div className="flex gap-3">
-                <a 
-                  href={`https://www.google.com/maps/search/?api=1&query=${selectedPlace.lat},${selectedPlace.lng}`} 
-                  target="_blank" 
-                  rel="noreferrer"
-                  className="bg-brand-600 text-white flex-1 text-sm font-bold py-2.5 rounded-xl hover:bg-brand-700 transition flex items-center justify-center shadow-md active:scale-95"
-                >
-                  <Navigation className="w-4 h-4 mr-2" /> Open in Google Maps
-                </a>
-             </div>
-          </div>
-        )}
-        
-        <div className="glass p-6 rounded-2xl shadow-sm border border-gray-100">
-          <h4 className="font-bold text-gray-800 mb-4">Route Plan</h4>
-          <div className="space-y-4 relative before:absolute before:inset-0 before:ml-2 before:-translate-x-px md:before:mx-auto md:before:translate-x-0 before:h-full before:w-0.5 before:bg-gradient-to-b before:from-transparent before:via-gray-300 before:to-transparent">
-            {places.map((p, i) => (
-              <div key={i} className="relative flex items-center justify-between md:justify-normal md:odd:flex-row-reverse group is-active">
-                <div className={`flex items-center justify-center w-6 h-6 rounded-full border-4 border-white shrink-0 md:order-1 shadow-sm ${p.visited ? 'bg-green-500' : 'bg-brand-400'}`}></div>
-                <div 
-                  onClick={() => setSelectedPlace(p)} 
-                  className={`w-[calc(100%-2rem)] md:w-[calc(50%-1.5rem)] p-3 rounded-xl shadow-sm border cursor-pointer hover:shadow-md hover:-translate-y-0.5 transition-all duration-200 ${p.visited ? 'bg-green-50 border-green-100' : 'bg-white border-gray-100'} ${selectedPlace?.name === p.name ? 'ring-2 ring-brand-500 border-transparent bg-brand-50' : ''}`}
-                >
-                   <p className={`font-semibold text-sm ${p.visited ? 'text-green-700' : 'text-gray-800'}`}>{p.name}</p>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      </div>
-
-      {/* Actual Map Area */}
-      <div className="w-full md:w-2/3 flex flex-col gap-4">
-        
-        {/* AI Map Configurator */}
-        <form onSubmit={handleAiMapSubmit} className="glass p-4 rounded-2xl shadow-sm border border-brand-100 flex gap-4 items-center">
-          <input 
-            type="text" 
-            value={aiPrompt}
-            onChange={e => setAiPrompt(e.target.value)}
-            placeholder="Ask AI to add places (e.g. 'Show me nearby veg restaurants')" 
-            className="flex-1 px-4 py-2 rounded-xl border border-gray-200 focus:ring-2 focus:ring-brand-500 bg-white/70 outline-none"
-          />
-          <button 
-            type="submit" 
-            disabled={aiLoading}
-            className="bg-gray-900 text-white px-6 py-2 rounded-xl font-bold hover:bg-black transition-colors disabled:opacity-50 whitespace-nowrap"
-          >
-            {aiLoading ? 'Asking AI...' : 'Add to Map'}
-          </button>
-        </form>
-
-        <div className="h-[600px] glass p-2 rounded-3xl shadow-sm border border-gray-100 relative overflow-hidden">
-          <div id="map-container" ref={mapRef} className="w-full h-full rounded-[1.25rem] bg-gray-100 z-10 relative">
-             {!map && <div role="status" className="absolute inset-0 flex items-center justify-center animate-pulse text-gray-400 font-medium">{mapError || "Loading Interactive Map..."}</div>}
-          </div>
-        </div>
-      </div>
+  const maxStops=startGps?6:7;
+  const remaining=selected.filter(id=>!visited.includes(id));
+  return <section className="space-y-4">
+    <div className="glass rounded-2xl p-4 sm:p-6 space-y-4">
+      <div><p className="text-xs uppercase font-bold tracking-widest text-brand-600">Location & route</p><h2 className="font-bold text-2xl text-gray-900">Explore places</h2><p className="text-sm text-gray-600">Search provider-listed locations. Confirm the address, opening hours and costs independently before travelling.</p></div>
+      <form onSubmit={search} className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <label className="text-sm font-semibold">City, state, country<input required minLength={2} maxLength={200} value={query} onChange={e=>setQuery(e.target.value)} disabled={busy} className="w-full p-3 rounded-lg border mt-1" placeholder="Ooty, Tamil Nadu, India"/></label>
+        <label className="text-sm font-semibold">Category<select aria-label="Category" value={category} disabled={busy} onChange={e=>setCategory(e.target.value)} className="w-full p-3 rounded-lg border mt-1">{categories.map(([id,label])=><option key={id} value={id}>{label}</option>)}</select></label>
+        <button disabled={busy} className="sm:col-span-2 bg-brand-600 rounded-xl p-3 font-bold text-white disabled:opacity-50">{busy?'Loading…':'Find places'}</button>
+      </form>
+      {error&&<p role="alert" className="p-3 rounded-xl bg-red-50 text-red-800 text-sm">{error}</p>}
+      {result&&<><p className="rounded-xl bg-brand-50 p-3 text-sm">Matched location: <b>{result.location.label}</b>. Check that this is your intended destination.</p>
+        <div ref={mapEl} aria-label="Provider map and route" className="h-72 sm:h-96 rounded-xl border bg-gray-100 relative z-0"/>
+        {(!tileKey||tileError)&&<p className="text-xs text-gray-500">Street basemap unavailable; only provider-listed markers and calculated route geometry are displayed.</p>}
+        {result.places.length===0&&<p className="text-sm text-gray-500">No named places found in this category.</p>}
+        <div className="space-y-2">{result.places.map(p=><div key={p.id} className="border rounded-xl p-3 flex justify-between gap-3 items-center"><div className="min-w-0"><p className="font-semibold break-words">{p.name}</p><p className="text-xs text-gray-500 break-words">{p.address}</p><p className="text-xs text-amber-800">Hours and price: unconfirmed</p></div><button type="button" disabled={busy||(!selected.includes(p.id)&&selected.length>=maxStops)} onClick={()=>toggle(p.id)} className="shrink-0 border rounded-lg px-2 py-2 text-sm font-bold text-brand-700 disabled:opacity-50">{selected.includes(p.id)?'Remove':'Select'}</button></div>)}</div>
+      </>}
+      <p className="text-xs text-gray-500">Places and routes: <a href="https://www.geoapify.com/" className="underline">Geoapify</a> · © <a href="https://www.openstreetmap.org/copyright" className="underline">OpenStreetMap contributors</a>.</p>
     </div>
-  );
+    {result&&<div className="glass rounded-2xl p-4 space-y-4"><h3 className="font-bold text-lg">Route plan</h3><p className="text-sm text-gray-600">Stops follow your selection order. Mark a stop visited to remove it from the next route calculation.</p>
+      {selected.length>0&&<ol className="list-decimal pl-5 space-y-2">{selected.map(id=>{const p=result.places.find(x=>x.id===id);return <li key={id} className="flex justify-between gap-2"><span>{p?.name}{visited.includes(id)?' · visited':''}</span><button disabled={busy} onClick={()=>{setVisited(v=>v.includes(id)?v.filter(x=>x!==id):[...v,id]);setRoute(null);}} className="text-brand-600 underline text-xs">{visited.includes(id)?'Undo':'Mark visited'}</button></li>;})}</ol>}
+      <label className="text-sm font-semibold">Travel mode<select aria-label="Travel mode" value={mode} disabled={busy} onChange={e=>{setMode(e.target.value);setRoute(null);}} className="block w-full border rounded-lg p-2"><option value="drive">Car</option><option value="walk">Walk</option><option value="bicycle">Bicycle</option></select></label>
+      <div className="border rounded-xl p-3"><p className="font-semibold text-sm">Live location (optional)</p><p className="text-xs text-gray-600">GPS is used locally until you explicitly calculate a route from it. Map tile requests may reveal the displayed area.</p>
+        <button disabled={busy} type="button" onClick={tracking?stopGps:startTracking} className="text-brand-700 underline mt-2">{tracking?'Stop GPS':'Start GPS'}</button>
+        {tracking&&<p className="text-sm text-gray-600">{gps?'Location available':'Waiting for GPS…'}</p>}
+        {gps&&<label className="flex gap-2 text-sm items-center mt-2"><input type="checkbox" disabled={busy||selected.length>6} checked={startGps} onChange={e=>{setStartGps(e.target.checked);setRoute(null);}}/> Start route from my location</label>}
+      </div>
+      <button disabled={busy||remaining.length+(startGps&&gps?1:0)<2||remaining.length+(startGps&&gps?1:0)>7} onClick={calculate} className="w-full bg-brand-600 text-white rounded-xl p-3 font-bold disabled:opacity-50">Calculate route</button>
+      {route&&<div className="border border-brand-200 rounded-xl p-4" aria-live="polite"><b>{(route.distance_m/1000).toFixed(1)} km · {Math.ceil(route.duration_seconds/60)} min estimated</b><p className="text-xs text-gray-600 mt-1">Provider route estimate, not guaranteed arrival time or live traffic. Add a buffer before using in Day Planner.</p></div>}
+      <p className="text-xs text-gray-500">Selections and visited marks are local to this screen, not saved to your itinerary.</p>
+    </div>}
+  </section>;
 }

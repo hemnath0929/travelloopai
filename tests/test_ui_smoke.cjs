@@ -5,12 +5,21 @@ const { chromium }=require('playwright');
 const {execFileSync}=require('node:child_process');
 const assert=require('node:assert/strict');
 (async()=>{
- const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||'/usr/bin/chromium',headless:true,args:['--no-sandbox']});
+ const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||chromium.executablePath(),headless:true,args:['--no-sandbox']});
  const page=await browser.newPage({viewport:{width:412,height:915},deviceScaleFactor:1,isMobile:true,hasTouch:true});
  const errors=[];page.on('pageerror',e=>errors.push(e.message));
- const rows=[];
+ const rows=[]; let failPlaces=false;
+ await page.route('**/*',route=>{const u=new URL(route.request().url());return ['127.0.0.1','localhost'].includes(u.hostname)?route.continue():route.abort();});
  await page.route('**/qa-api/**',async route=>{
    const req=route.request(),path=new URL(req.url()).pathname;
+   if(path.endsWith('/places')){
+     const fixture={location:{label:'Fixture Town, Test Country',lat:10,lng:20},places:[{id:'one',name:'Gallery',address:'Test address',lat:10.01,lng:20.01},{id:'two',name:'Garden',address:'Test address',lat:10.02,lng:20.02}]};
+     return route.fulfill({status:failPlaces?503:200,contentType:'application/json',body:JSON.stringify(failPlaces?{detail:'Unavailable'}:fixture)});
+   }
+   if(path.endsWith('/route')){
+     const body=req.postDataJSON();assert.equal(body.points.length,2);assert.equal(body.mode,'walk');
+     return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({distance_m:2400,duration_seconds:540,geometry:{type:'LineString',coordinates:[[20.01,10.01],[20.02,10.02]]}})});
+   }
    if(path.endsWith('/planner/day')){
       const output=execFileSync(process.env.PYTHON||'python',['-c','import json,sys; from backend.planner import DayPlan,plan_day; print(json.dumps(plan_day(DayPlan.model_validate_json(sys.stdin.read()))))'],{input:req.postData(),encoding:'utf8'});
       return route.fulfill({status:200,contentType:'application/json',body:output});
@@ -72,7 +81,25 @@ const assert=require('node:assert/strict');
  await page.getByText('₹1,400.00',{exact:true}).waitFor();
  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),'expenses has horizontal overflow');
  if(process.env.QA_SCREENSHOT_DIR)await page.screenshot({path:process.env.QA_SCREENSHOT_DIR+'/TravelLoop-expenses-QA.png',fullPage:true});
+ await page.goto('http://127.0.0.1:5173/qa/preview.html?mode=map');
+ await page.getByRole('button',{name:'Find places'}).click();
+ await page.getByText('Fixture Town, Test Country',{exact:true}).waitFor();
+ assert(await page.getByText('Hours and price: unconfirmed').count()===2);
+ await page.getByRole('button',{name:'Select',exact:true}).first().click();
+ await page.getByRole('button',{name:'Select',exact:true}).first().click();
+ await page.getByLabel('Travel mode').selectOption('walk');
+ await page.getByRole('button',{name:'Calculate route'}).click();
+ await page.getByText('2.4 km · 9 min estimated',{exact:true}).waitFor();
+ assert(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),'map has horizontal overflow');
+ if(process.env.QA_SCREENSHOT_DIR)await page.screenshot({path:process.env.QA_SCREENSHOT_DIR+'/TravelLoop-map-QA.png',fullPage:true});
+ failPlaces=true;
+ await page.getByRole('button',{name:'Find places'}).click();
+ await page.getByRole('alert').waitFor();
+ assert(await page.getByText('Hours and price: unconfirmed').count()===0,'stale map markers cleared');
+ await page.goto('http://127.0.0.1:5173/trip/123');
+ await page.waitForURL('http://127.0.0.1:5173/');
+ assert(await page.getByRole('button',{name:/sign in|log in|login/i}).count()>0 || await page.getByText(/sign in|log in|login/i).count()>0);
  assert.deepEqual(errors,[]);
  await browser.close();
- console.log('Mobile UI: real planner fixture, return-buffer rejection, actual-expense mock API, currency isolation, no overflow or page errors passed.');
+ console.log('Mobile UI: planner, return-buffer rejection, actual expense and currency isolation, provider map route and unavailable-state fixtures passed; no overflow or page errors.');
 })().catch(e=>{console.error(e);process.exit(1);});

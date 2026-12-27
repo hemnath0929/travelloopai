@@ -14,7 +14,7 @@ headers = {"Authorization": "Bearer verified-test-token"}
 
 @pytest.fixture(autouse=True)
 def isolated(monkeypatch):
-    for name in ["SUPABASE_URL","SUPABASE_PUBLISHABLE_KEY","SUPABASE_ANON_KEY","SUPABASE_SERVICE_KEY","GEMINI_API_KEY"]:
+    for name in ["SUPABASE_URL","SUPABASE_PUBLISHABLE_KEY","SUPABASE_ANON_KEY","SUPABASE_SERVICE_KEY","GEMINI_API_KEY","GEMINI_MODEL","GEOAPIFY_ENABLED","GEOAPIFY_API_KEY"]:
         monkeypatch.delenv(name, raising=False)
     main.app.dependency_overrides.clear()
     def deny_real(*args, **kwargs):
@@ -134,7 +134,6 @@ def test_no_fabricated_map_when_provider_unconfigured():
 
 def test_no_fake_itinerary_when_ai_unavailable(monkeypatch):
     context()
-    monkeypatch.setattr(main,"gemini_key",None)
     assert client.post("/generate-itinerary",json={"prompt":"trip"}).status_code == 503
 
 def test_trip_input_persistence():
@@ -182,3 +181,51 @@ def test_currency_persisted_as_selected():
     db,q=context([{"id":8}])
     assert client.post("/create-trip",json={**sample,"currency_code":"EUR"}).status_code==200
     assert q.insert.call_args.args[0]["currency_code"]=="EUR"
+
+def test_route_rejects_invalid_coordinate_without_provider():
+    context()
+    assert client.post("/route",json={"points":[{"lat":100,"lng":20},{"lat":11,"lng":21}]}).status_code==422
+
+def test_invalid_category_fails_validation():
+    context()
+    assert client.get("/places?city=Ooty&category=arbitrary").status_code==422
+
+def test_ai_sdk_requires_explicit_model(monkeypatch):
+    context()
+    monkeypatch.setenv("GEMINI_API_KEY","test-key")
+    monkeypatch.delenv("GEMINI_MODEL",raising=False)
+    assert client.post("/generate-itinerary",json={"prompt":"Example"}).status_code==503
+
+def test_ai_draft_validated_and_not_booking_claim(monkeypatch):
+    context()
+    monkeypatch.setattr(main,"generate_draft_text",lambda *_:json.dumps({
+      "itinerary":[{"day":1,"activities":[{"time":"09:00 AM","name":"Example idea","cost":10}]}],
+      "budget":[{"category":"Estimated","amount":10}],
+      "checklist":[{"item":"Confirm ticket","done":True}]}))
+    response=client.post("/generate-itinerary",json={"prompt":"Example"})
+    assert response.status_code==200
+    result=response.json()["data"]
+    assert result["verification"]=="unverified_draft" and result["checklist"][0]["done"] is False
+
+def test_authenticated_places_returns_only_provider_result(monkeypatch):
+    from backend.geo_provider import Geoapify
+    import httpx
+    context()
+    def handler(request):
+        if request.url.path.endswith("/geocode/search"):
+            return httpx.Response(200,json={"results":[{"place_id":"test","formatted":"Fixture Town","lat":10,"lon":20,"rank":{"confidence":.99}}]})
+        return httpx.Response(200,json={"features":[{"geometry":{"type":"Point","coordinates":[20.1,10.1]},"properties":{"place_id":"fixture","name":"Sample Gallery"}}]})
+    monkeypatch.setattr(main.Geoapify,"configured",classmethod(lambda cls:Geoapify("fixture-key",httpx.MockTransport(handler))))
+    response=client.get("/places?city=Fixture&category=sights")
+    assert response.status_code==200
+    assert response.json()["places"][0]["name"]=="Sample Gallery"
+    assert response.json()["places"][0]["opening_hours"] is None
+
+def test_authenticated_route_returns_provider_time(monkeypatch):
+    from backend.geo_provider import Geoapify
+    import httpx
+    context()
+    route={"features":[{"properties":{"time":540,"distance":2400},"geometry":{"type":"LineString","coordinates":[[20,10],[21,11]]}}]}
+    monkeypatch.setattr(main.Geoapify,"configured",classmethod(lambda cls:Geoapify("fixture-key",httpx.MockTransport(lambda req:httpx.Response(200,json=route)))))
+    response=client.post("/route",json={"points":[{"lat":10,"lng":20},{"lat":11,"lng":21}],"mode":"walk"})
+    assert response.status_code==200 and response.json()["duration_seconds"]==540

@@ -1,4 +1,4 @@
-from fastapi import FastAPI, HTTPException, Body, Depends, Header
+from fastapi import FastAPI, HTTPException, Body, Depends, Header, Query
 from dataclasses import dataclass
 from uuid import UUID
 from fastapi.middleware.cors import CORSMiddleware
@@ -6,14 +6,17 @@ from pydantic import BaseModel, Field, model_validator
 from typing import List, Optional
 if __package__:
     from .planner import DayPlan, plan_day
+    from .geo_provider import Geoapify, ProviderError, RouteRequest, Category
 else:
     from planner import DayPlan, plan_day
+    from geo_provider import Geoapify, ProviderError, RouteRequest, Category
 from datetime import date
 from decimal import Decimal
 import os
 from dotenv import load_dotenv
 from supabase import create_client, Client
-import google.generativeai as genai
+from google import genai
+from google.genai import types as genai_types
 import json
 
 load_dotenv()
@@ -77,15 +80,18 @@ def own_trip(ctx: UserContext, trip_id: int):
         raise HTTPException(404, "Trip not found")
     return dict(result.data[0])
 
-# Gemini configuration
-gemini_key = os.environ.get("GEMINI_API_KEY")
-model = None
-try:
-    if gemini_key:
-        genai.configure(api_key=gemini_key)
-        model = genai.GenerativeModel(os.getenv('GEMINI_MODEL', 'gemini-1.5-flash'))
-except Exception as e:
-    print("Gemini init failed")
+def generate_draft_text(system_prompt: str, prompt: str):
+    # Explicit model selection is required; never fall back to a retired model.
+    api_key=os.getenv("GEMINI_API_KEY")
+    model_name=os.getenv("GEMINI_MODEL")
+    if not api_key or not model_name:
+        raise HTTPException(503,"AI planning is not configured")
+    with genai.Client(api_key=api_key,http_options=genai_types.HttpOptions(timeout=25000)) as client:
+        response=client.models.generate_content(
+            model=model_name, contents=prompt,
+            config=genai_types.GenerateContentConfig(system_instruction=system_prompt,
+                response_mime_type="application/json",max_output_tokens=4096))
+        return response.text
 
 # Pydantic Models
 class TripCreate(BaseModel):
@@ -221,8 +227,6 @@ def generate_itinerary(prompt: str = Body(..., embed=True, min_length=1, max_len
     """
     Actual AI generation endpoint using Gemini.
     """
-    if not gemini_key or model is None:
-        raise HTTPException(status_code=503, detail="AI planning is unavailable; existing trips are unchanged")
 
     system_prompt = """
 Return a JSON object with itinerary, budget, and checklist arrays.
@@ -238,10 +242,10 @@ Schema:
  "checklist":[{"item":"Confirm actual travel details","done":false}]}
 """
     try:
-        response = model.generate_content(f"{system_prompt}\nUser Request: {prompt}")
+        response_text = generate_draft_text(system_prompt,prompt)
         
         # Clean markdown formatting if AI hallucinated backticks
-        clean_text = response.text.strip()
+        clean_text = response_text.strip()
         if clean_text.startswith("```json"):
             clean_text = clean_text[7:]
         if clean_text.startswith("```"):
@@ -327,24 +331,33 @@ def evaluate_day(data: DayPlan):
     return plan_day(data)
 
 
+def provider_call(fn):
+    try:
+        return fn(Geoapify.configured())
+    except ProviderError as exc:
+        raise HTTPException(exc.status, str(exc)) from None
+
+
 @app.get("/places", dependencies=[Depends(require_user)])
-def get_places(city: str):
-    raise HTTPException(503, "Verified place provider is not configured")
+def get_places(city: str = Query(min_length=2,max_length=200), category: Category = "sights"):
+    return provider_call(lambda provider: provider.places(city,category))
 
 
 @app.post("/route", dependencies=[Depends(require_user)])
-def generate_route(places: list = Body(...)):
-    raise HTTPException(503, "Verified route provider is not configured")
+def generate_route(request: RouteRequest):
+    return provider_call(lambda provider: provider.route(request))
 
 
 @app.post("/ai/map-places", dependencies=[Depends(require_user)])
 def ai_map_places(req: MapAIRequest):
-    raise HTTPException(503, "Verified place provider is not configured")
+    # Legacy endpoint deliberately disabled; use explicit provider category search.
+    raise HTTPException(503, "Use the map's provider-backed category search")
 
 
 @app.get("/next-stop", dependencies=[Depends(require_user)])
 def get_next_stop(lat: float, lng: float, city: str):
-    raise HTTPException(503, "Verified itinerary and route provider are not configured")
+    # No fabricated nearest stop; select an actual stop in the map first.
+    raise HTTPException(503, "Select a destination in the map to calculate a route")
 
 
 if __name__ == "__main__":

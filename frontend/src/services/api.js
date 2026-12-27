@@ -1,9 +1,9 @@
+import { supabase } from './supabase';
 export const API_URL = import.meta.env.VITE_API_URL?.replace(/\/$/, '') || (import.meta.env.PROD ? '/api' : 'http://127.0.0.1:8000');
 
 export const apiCall = async (endpoint, options = {}) => {
   let token = null;
   try {
-    const { supabase } = await import('./supabase');
     const { data } = await supabase.auth.getSession();
     token = data?.session?.access_token;
   } catch (e) {
@@ -30,7 +30,7 @@ export const apiCall = async (endpoint, options = {}) => {
 
     return await response.json();
   } catch (err) {
-    console.warn(`API call to ${endpoint} failed:`, err?.message || err);
+    console.warn('API request failed:', err?.status || 'network error');
     throw err;
   }
 };

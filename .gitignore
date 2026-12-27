@@ -8,3 +8,6 @@ dist/
 build/
 error_log.txt
 scratch/
+.env.*
+!.env.example
+!frontend/.env.example

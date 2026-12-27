@@ -21,84 +21,6 @@ export default function TripDetails({ session }) {
   // Dynamic Live Weather state
   const [liveWeather, setLiveWeather] = useState(null);
 
-  // Interactive AI Idea Generator state
-  const [aiIdeaPrompt, setAiIdeaPrompt] = useState('');
-  const [aiIdeaLoading, setAiIdeaLoading] = useState(false);
-  const [aiSuggestions, setAiSuggestions] = useState([]);
-  const [targetDayIndex, setTargetDayIndex] = useState(0);
-
-  const handleSearchIdeas = async (e) => {
-    e?.preventDefault();
-    if (!aiIdeaPrompt.trim()) return;
-    setAiIdeaLoading(true);
-    setPlanningError('');
-    try {
-      const res = await apiCall('/ai/map-places', {
-        method: 'POST',
-        body: JSON.stringify({ city: trip?.cities || 'Destination', prompt: aiIdeaPrompt })
-      });
-      if (res && res.status === 'success' && Array.isArray(res.places)) {
-        setAiSuggestions(res.places.map((p, i) => ({
-          id: i,
-          name: p.name,
-          time: '03:00 PM',
-          cost: 30,
-          selected: true
-        })));
-      } else {
-        throw new Error('Fallback required');
-      }
-    } catch (err) {
-      setAiSuggestions([]);
-      setPlanningError("Verified place suggestions are unavailable. No invented places were added.");
-    } finally {
-      setAiIdeaLoading(false);
-    }
-  };
-
-  const toggleSelectIdea = (ideaId) => {
-    setAiSuggestions(prev => prev.map(item => item.id === ideaId ? { ...item, selected: !item.selected } : item));
-  };
-
-  const handleAddSelectedIdeas = () => {
-    const selectedItems = aiSuggestions.filter(s => s.selected);
-    if (selectedItems.length === 0) {
-      alert("Please select at least one item using the checkboxes!");
-      return;
-    }
-    if (!trip || !trip.itinerary || !trip.itinerary[targetDayIndex]) return;
-
-    const updatedTrip = { ...trip };
-    const newActs = selectedItems.map(item => ({
-      time: item.time || '03:00 PM',
-      name: item.name,
-      cost: Number(item.cost) || 0
-    }));
-
-    updatedTrip.itinerary[targetDayIndex].activities = [
-      ...updatedTrip.itinerary[targetDayIndex].activities,
-      ...newActs
-    ];
-
-    const totalNewCost = selectedItems.reduce((sum, item) => sum + (Number(item.cost) || 0), 0);
-    if (totalNewCost > 0) {
-      const budgetCopy = [...(updatedTrip.budget || [])];
-      const actIdx = budgetCopy.findIndex(b => b.category.toLowerCase().includes('activit') || b.category.toLowerCase().includes('misc'));
-      if (actIdx >= 0) {
-        budgetCopy[actIdx].amount = Number(budgetCopy[actIdx].amount) + totalNewCost;
-      } else {
-        budgetCopy.push({ category: "Activities", amount: totalNewCost });
-      }
-      updatedTrip.budget = budgetCopy;
-    }
-
-    setTrip(updatedTrip);
-    saveTripState(updatedTrip);
-    setAiSuggestions([]);
-    setAiIdeaPrompt('');
-    setActiveTab('itinerary');
-  };
-
   const saveTripState = async (updatedTrip) => {
     try {
       await apiCall(`/trips/${id}`, {
@@ -657,83 +579,10 @@ export default function TripDetails({ session }) {
             </div>
           </div>
 
-          <div className="bg-gradient-to-br from-brand-600 to-teal-700 rounded-3xl p-6 text-white shadow-xl relative overflow-hidden">
-             <div className="relative z-10 space-y-4">
-                <div className="flex items-center gap-2">
-                  <Sparkles className="w-5 h-5 text-teal-200" />
-                  <h3 className="font-bold text-xl">Need ideas? Ask AI</h3>
-                </div>
-                <p className="text-brand-100 text-xs leading-relaxed">
-                  Type what you want to explore (e.g. <em>"suggest 3 parks"</em>, <em>"romantic dinner"</em>), check the spots you like, and add them directly to your itinerary!
-                </p>
-
-                <form onSubmit={handleSearchIdeas} className="space-y-2">
-                  <div className="flex gap-2">
-                    <input 
-                      type="text" 
-                      placeholder="e.g. suggest 3 parks" 
-                      value={aiIdeaPrompt}
-                      onChange={(e) => setAiIdeaPrompt(e.target.value)}
-                      className="w-full px-3 py-2.5 rounded-xl text-gray-900 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-teal-300 shadow-inner"
-                    />
-                    <button 
-                      type="submit"
-                      disabled={aiIdeaLoading}
-                      className="bg-teal-400 text-gray-900 px-4 py-2.5 rounded-xl text-sm font-bold hover:bg-teal-300 transition shrink-0 disabled:opacity-60 shadow-md"
-                    >
-                      {aiIdeaLoading ? 'Searching...' : 'Ask AI'}
-                    </button>
-                  </div>
-                </form>
-
-                {aiSuggestions.length > 0 && (
-                  <div className="bg-white/95 backdrop-blur-md rounded-2xl p-4 text-gray-900 shadow-xl border border-white/40 animate-fade-in space-y-3">
-                     <p className="text-xs font-bold text-gray-600 uppercase tracking-wide flex items-center justify-between">
-                       <span>Select Places to Add</span>
-                       <span className="text-brand-600">{aiSuggestions.filter(s => s.selected).length} selected</span>
-                     </p>
-                     
-                     <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
-                        {aiSuggestions.map(item => (
-                          <label key={item.id} className="flex items-start gap-2.5 p-2 hover:bg-brand-50 rounded-lg cursor-pointer transition border border-gray-100">
-                             <input 
-                               type="checkbox" 
-                               checked={item.selected} 
-                               onChange={() => toggleSelectIdea(item.id)} 
-                               className="mt-0.5 rounded text-brand-600 focus:ring-brand-500 w-4 h-4" 
-                             />
-                             <div className="text-xs">
-                               <p className="font-bold text-gray-800 leading-tight">{item.name}</p>
-                               <p className="text-gray-500 font-medium">{item.time} • {currency}{item.cost}</p>
-                             </div>
-                          </label>
-                        ))}
-                     </div>
-
-                     <div className="pt-2 border-t border-gray-100 flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-1">
-                          <label className="text-xs font-bold text-gray-600">Day:</label>
-                          <select 
-                            value={targetDayIndex} 
-                            onChange={(e) => setTargetDayIndex(Number(e.target.value))}
-                            className="text-xs bg-gray-100 border border-gray-200 rounded-md px-2 py-1 font-bold text-gray-800"
-                          >
-                             {(Array.isArray(trip?.itinerary) ? trip.itinerary : []).map((d, idx) => (
-                               <option key={idx} value={idx}>Day {d.day}</option>
-                             ))}
-                          </select>
-                        </div>
-                        <button 
-                          onClick={handleAddSelectedIdeas}
-                          className="bg-brand-600 text-white px-3 py-1.5 rounded-lg text-xs font-bold hover:bg-brand-700 transition shadow-sm flex items-center gap-1"
-                        >
-                          <Plus className="w-3.5 h-3.5" /> Add Selected
-                        </button>
-                     </div>
-                  </div>
-                )}
-             </div>
-             <Sparkles className="absolute -bottom-6 -right-6 w-32 h-32 text-teal-400 opacity-20 pointer-events-none" />
+          <div className="bg-gradient-to-br from-brand-600 to-teal-700 rounded-3xl p-6 text-white shadow-xl">
+            <h3 className="font-bold text-xl">Explore real places</h3>
+            <p className="text-sm mt-2">Search mapped places by category, then check their hours and journey times in Day Planner. No automatic invented starting times or costs.</p>
+            <button onClick={()=>setActiveTab('map')} className="mt-4 bg-white text-brand-700 rounded-xl p-3 font-bold w-full">Open place search</button>
           </div>
         </div>
       </div>
