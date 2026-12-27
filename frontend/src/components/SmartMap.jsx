@@ -5,6 +5,14 @@ import { apiCall } from '../services/api';
 export default function SmartMap({ city }) {
   const mapRef = useRef(null);
   const [map, setMap] = useState(null);
+  const [mapError, setMapError] = useState('');
+  const watchId = useRef(null);
+  const stopTracking = () => {
+    if (watchId.current !== null) navigator.geolocation.clearWatch(watchId.current);
+    watchId.current = null;
+    setTracking(false);
+  };
+  useEffect(() => () => { if (watchId.current !== null) navigator.geolocation.clearWatch(watchId.current); }, []);
   const [places, setPlaces] = useState([]);
   const [userLoc, setUserLoc] = useState(null);
   const [nextStops, setNextStops] = useState({ next: null, nextNext: null });
@@ -34,7 +42,7 @@ export default function SmartMap({ city }) {
         setPlaces(data);
         initMap(data);
       } catch (error) {
-        console.error("Failed to fetch places", error);
+        setMapError("Verified place data is unavailable. No unverified map pins are shown.");
       }
     };
 
@@ -158,7 +166,9 @@ export default function SmartMap({ city }) {
         popupAnchor: [0, -16]
       });
       const marker = window.L.marker([loc.lat, loc.lng], { icon: customIcon }).addTo(lmap);
-      marker.bindPopup(`<b>${idx + 1}. ${loc.name}</b>`);
+      const popup = document.createElement('b');
+      popup.textContent = `${idx + 1}. ${loc.name}`;
+      marker.bindPopup(popup);
       marker.on('click', () => setSelectedPlace(loc));
     });
 
@@ -194,7 +204,8 @@ export default function SmartMap({ city }) {
     setTracking(true);
     
     // Watch position
-    navigator.geolocation.watchPosition(
+    if (watchId.current !== null) return;
+    watchId.current = navigator.geolocation.watchPosition(
       async (position) => {
         const lat = position.coords.latitude;
         const lng = position.coords.longitude;
@@ -218,7 +229,7 @@ export default function SmartMap({ city }) {
           map.panTo([lat, lng]);
         }
       },
-      (error) => console.error(error),
+      () => { setMapError("Location access unavailable."); stopTracking(); },
       { enableHighAccuracy: true, maximumAge: 10000, timeout: 5000 }
     );
   };
@@ -245,18 +256,7 @@ export default function SmartMap({ city }) {
         throw new Error("Invalid response from map server");
       }
     } catch (error) {
-      console.warn("AI mapping network error, using fallback spot:", error);
-      const baseLat = places[0]?.lat || 15.55;
-      const baseLng = places[0]?.lng || 73.75;
-      const fallbackSpot = { 
-        name: `${aiPrompt} in ${city}`, 
-        lat: baseLat + (Math.random() * 0.02 - 0.01), 
-        lng: baseLng + (Math.random() * 0.02 - 0.01), 
-        visited: false 
-      };
-      setPlaces(prev => [...prev, fallbackSpot]);
-      setAiPrompt("");
-      initMap([...places, fallbackSpot]);
+      setMapError("Verified place search is unavailable. No pins were added.");
     } finally {
       setAiLoading(false);
     }
@@ -272,7 +272,7 @@ export default function SmartMap({ city }) {
           </h3>
           
           {!tracking ? (
-            <button onClick={startTracking} className="w-full bg-brand-600 text-white font-bold py-3 rounded-xl shadow-md hover:bg-brand-700 transition">
+            <button onClick={startTracking} disabled={!map || !places.length} className="w-full bg-brand-600 text-white font-bold py-3 rounded-xl shadow-md hover:bg-brand-700 transition">
               Start Tracking Route
             </button>
           ) : (
@@ -283,6 +283,7 @@ export default function SmartMap({ city }) {
                   <span className="relative inline-flex rounded-full h-4 w-4 bg-red-500"></span>
                 </span>
                 <span className="font-semibold text-sm">GPS Active & Tracking</span>
+                <button type="button" onClick={stopTracking} className="ml-auto underline">Stop</button>
               </div>
 
               {nextStops.next && (
@@ -325,7 +326,7 @@ export default function SmartMap({ city }) {
                   <button 
                     onClick={() => {
                       alert("Trip Ended Successfully! Great job finishing your itinerary.");
-                      setTracking(false);
+                      stopTracking();
                     }} 
                     className="w-full bg-green-600 text-white font-bold py-3 rounded-xl shadow-md hover:bg-green-700 transition active:scale-95"
                   >
@@ -402,7 +403,7 @@ export default function SmartMap({ city }) {
 
         <div className="h-[600px] glass p-2 rounded-3xl shadow-sm border border-gray-100 relative overflow-hidden">
           <div id="map-container" ref={mapRef} className="w-full h-full rounded-[1.25rem] bg-gray-100 z-10 relative">
-             {!map && <div className="absolute inset-0 flex items-center justify-center animate-pulse text-gray-400 font-medium">Loading Interactive Map...</div>}
+             {!map && <div role="status" className="absolute inset-0 flex items-center justify-center animate-pulse text-gray-400 font-medium">{mapError || "Loading Interactive Map..."}</div>}
           </div>
         </div>
       </div>

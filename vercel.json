@@ -27,7 +27,8 @@
   ],
   "git": {
     "deploymentEnabled": {
-      "security/trip-access-control": false
+      "security/trip-access-control": false,
+      "development/production-readiness": false
     }
   }
 }

@@ -1,0 +1,50 @@
+# Production readiness plan and release gates
+
+## Implemented in review
+- Owner-only Supabase access, authenticated API calls and atomic detail writes.
+- Remove destructive reset, forged login and successful fake persistence.
+- Save actual trip inputs (origin, transport, travelers, budget and preferences).
+  Migration 002 adds nullable fields so legacy unknown values are not invented.
+- Validate dates, group size and budget on the server.
+- Deterministic one-day planner accepts at most seven candidate stops and
+  evidenced directed travel durations, confirmed opening windows, required meal
+  break and a return buffer. Missing route data is not zero time. The
+  authenticated `POST /planner/day` is an engine entry point, not a real-place
+  verification service. Source references are supplied data and are not proof.
+- AI drafts have bounded, validated output; no fabricated fallback on failures.
+  Map/route requests are unavailable until a verified provider is integrated.
+- No false public sharing; private trip link and PDF copy only.
+- Prevent text injection in map popups; stop GPS watcher; no fabricated pins.
+
+## Remaining before public release
+1. **Staging/security**: separate Supabase project, backups, apply migrations 001
+   and 002, test login and two-user isolation with real sessions. Resolve current
+   Gemini SDK/model support, lock dependencies, run vulnerability checks and
+   implement rate limits, timeouts and structured logs without personal data.
+2. **Provider selection**: choose licensed places, hours and routing providers
+   compatible with Leaflet and the intended budget. Do not use public demo
+   routing endpoints for production. Keep place provenance, uncertainty,
+   timezone and source freshness. Do not reuse existing keys blindly.
+3. **Planner**: integrate providers into deterministic validator, departure and
+   return times, overnight stays, timezone-aware multi-day schedules, transit,
+   meal/rest breaks, costs and re-planning. AI ranks known candidates rather
+   than fabricating IDs. Test closed days, missing legs, route conflicts, tight
+   budget, no feasible plans, and return buffer.
+4. **Budget**: store explicit currency and a separate actual expense ledger;
+   avoid subtracting estimates and actuals together, and expose incomplete
+   estimates. No synthetic fare or hotel quote.
+5. **UX**: mobile-first workflow, accessibility and responsive loading/error/
+   empty states, dashboard, planner timeline, route visualization and live
+   progress; browser E2E and real-device QA.
+6. **Operations**: CI unit, SQL, frontend, E2E; staging smoke tests; monitoring,
+   privacy controls, backups/restore drill, deployment rollback and load tests.
+   Review real capacity and costs before choosing limits.
+7. **Release**: user reviews staged version, schema migration plan and rollback
+   before merge/deployment. No live database change or production release from
+   this review branch.
+
+## Acceptance example (fictional)
+A day from 09:00 to 12:30 at a hub: Gallery 09:20–10:05, Garden 10:30–11:30,
+meal 11:30–12:00, return 12:20; Museum closed and Viewpoint unknown excluded.
+If the Gallery-to-Garden travel leg is missing, the proposed plan is not
+declared feasible. A 15-minute return buffer also prevents this itinerary.

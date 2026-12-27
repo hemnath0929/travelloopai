@@ -122,3 +122,31 @@ def test_write_failure_no_fake_success():
     db,q=context([{"id":8,"user_id":A}])
     db.rpc.return_value.execute.side_effect=RuntimeError("DB offline")
     assert client.put("/trips/8",json={"budget":[]}).status_code==503
+
+def test_planner_requires_authentication():
+    assert client.post("/planner/day",json={}).status_code == 401
+
+def test_no_fabricated_map_when_provider_unconfigured():
+    context()
+    assert client.get("/places?city=Ooty").status_code == 503
+    assert client.post("/ai/map-places",json={"city":"Ooty","prompt":"cafes"}).status_code == 503
+    assert client.get("/next-stop?lat=1&lng=2&city=Ooty").status_code == 503
+
+def test_no_fake_itinerary_when_ai_unavailable(monkeypatch):
+    context()
+    monkeypatch.setattr(main,"gemini_key",None)
+    assert client.post("/generate-itinerary",json={"prompt":"trip"}).status_code == 503
+
+def test_trip_input_persistence():
+    db,q=context([{"id":8}])
+    body={**sample,"origin":"Coimbatore","transport_mode":"Bus","budget":12000,"adults":2,"children":1,"ai_prompt":"Quiet trip"}
+    assert client.post("/create-trip",json=body).status_code==200
+    saved=q.insert.call_args.args[0]
+    assert {k:saved[k] for k in ("origin","transport_mode","total_budget","adults","children","ai_prompt")}=={
+        "origin":"Coimbatore","transport_mode":"Bus","total_budget":12000,"adults":2,"children":1,"ai_prompt":"Quiet trip"}
+
+@pytest.mark.parametrize("extra", [{"end_date":"2026-01-01"},{"adults":0},{"budget":-1},{"end_date":"2028-01-01"},{"title":" "}])
+def test_invalid_trip_rejected(extra):
+    db,_=context()
+    assert client.post("/create-trip",json={**sample,**extra}).status_code==422
+    db.table.assert_not_called()
