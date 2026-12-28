@@ -88,10 +88,23 @@ export default function DayPlanner({ request = apiCall, trip }) {
     } catch (e) { setError(e.status===422?'Review date, timezone, evidence dates, hours, route legs and return buffer.':'Schedule check failed. No changes were saved.');}
     finally {setBusy(false);}
   };
+  const scheduledVisits=result?.timeline.filter(s=>s.kind==='stop').length??0;
+  const excludedVisits=result?.excluded?.length??0;
+  const hasTimeline=Boolean(result?.feasible&&result.timeline.length);
+  const resultHeading=!result?.feasible?'No feasible schedule':
+    scheduledVisits?(excludedVisits?'Partial schedule: some stops fit':'Feasible with supplied data'):
+    excludedVisits?(hasTimeline?'Meal break fits; no requested stops fit':'No requested stops fit'):
+    hasTimeline?'Meal-only schedule':'No visits requested';
+  const resultTone=!result?.feasible?'text-red-700':
+    scheduledVisits&&!excludedVisits?'text-green-700':'text-amber-800';
   const copy=async()=>{
-    if(!result?.feasible)return;
-    const lines=result.timeline.map(s=>clock(s.start)+'–'+clock(s.end)+' · '+s.name);
-    lines.push('Return to '+day.hub+' at '+clock(result.return_at),'Return buffer: '+result.return_buffer+' min','Based on supplied hours and route estimates; verify sources before travel.');
+    if(!hasTimeline)return;
+    const lines=[resultHeading,...(trip?[selected+' · '+day.timezone]:[]),
+      ...result.timeline.map(s=>clock(s.start)+'–'+clock(s.end)+' · '+s.name)];
+    lines.push('Return to '+day.hub+' at '+clock(result.return_at),'Return buffer: '+result.return_buffer+' min');
+    if(excludedVisits)lines.push('Not included:',...result.excluded.map(x=>x.name+': '+x.reason));
+    if(result.warnings?.length)lines.push('Verify before travel:',...result.warnings);
+    lines.push('Based on supplied hours and route estimates; verify sources before travel.');
     try {await navigator.clipboard.writeText(lines.join('\n'));}catch{setError('Copy unavailable in this browser.');}
   };
   return <section className="glass p-4 sm:p-6 rounded-2xl space-y-6">
@@ -144,11 +157,12 @@ export default function DayPlanner({ request = apiCall, trip }) {
     {notice&&<p role="status" className="rounded-xl bg-green-50 text-green-800 p-3 text-sm">{notice}</p>}
     {error&&<p role="alert" className="rounded-xl bg-red-50 text-red-800 p-3 text-sm">{error}</p>}
     {result&&<div className="rounded-2xl border bg-white p-4 space-y-4" aria-live="polite">
-      <h3 className={'font-bold text-lg '+(result.feasible?'text-green-700':'text-red-700')}>{result.feasible?'Feasible with supplied data':'No feasible schedule'}</h3>
-      {result.feasible&&<><p className="text-sm text-gray-600">{trip&&<span className="block font-medium">{selected} · {day.timezone}</span>}Return to {day.hub}: <b>{clock(result.return_at)}</b> · Reserve {result.return_buffer} min</p><ol className="space-y-2">{result.timeline.map((s,i)=><li key={i} className="border-l-4 border-brand-400 pl-3 py-2"><p className="text-sm font-bold text-brand-700">{clock(s.start)}–{clock(s.end)}</p><p className="font-semibold">{s.name}</p><p className="text-xs text-gray-500">{s.travel_minutes} min travel beforehand{s.travel_source&&<> · {s.travel_source}</>}</p>{trip&&s.kind==='stop'&&<label className="flex items-center gap-2 mt-2 text-sm"><input type="checkbox" disabled={busy} checked={completed.includes(s.id)} onChange={e=>{setNotice('');setCompleted(c=>e.target.checked?[...c,s.id]:c.filter(id=>id!==s.id));}}/> Completed {s.name}</label>}</li>)}</ol><button onClick={copy} type="button" className="text-brand-700 underline text-sm font-semibold">Copy schedule</button></>}
+      <h3 className={'font-bold text-lg '+resultTone}>{resultHeading}</h3>
+      {result.feasible&&!scheduledVisits&&excludedVisits>0&&<p className="text-sm text-gray-700">The requested visits cannot be scheduled with the supplied hours, journey times and return buffer. Review the reasons below and check again.</p>}
+      {hasTimeline&&<><p className="text-sm text-gray-600">{trip&&<span className="block font-medium">{selected} · {day.timezone}</span>}Return to {day.hub}: <b>{clock(result.return_at)}</b> · Reserve {result.return_buffer} min</p><ol className="space-y-2">{result.timeline.map((s,i)=><li key={i} className="border-l-4 border-brand-400 pl-3 py-2"><p className="text-sm font-bold text-brand-700">{clock(s.start)}–{clock(s.end)}</p><p className="font-semibold">{s.name}</p><p className="text-xs text-gray-500">{s.travel_minutes} min travel beforehand{s.travel_source&&<> · {s.travel_source}</>}</p>{trip&&s.kind==='stop'&&<label className="flex items-center gap-2 mt-2 text-sm"><input type="checkbox" disabled={busy} checked={completed.includes(s.id)} onChange={e=>{setNotice('');setCompleted(c=>e.target.checked?[...c,s.id]:c.filter(id=>id!==s.id));}}/> Completed {s.name}</label>}</li>)}</ol><button onClick={copy} type="button" className="text-brand-700 underline text-sm font-semibold">Copy schedule</button></>}
       {result.excluded?.length>0&&<div><h4 className="font-bold">Not included</h4>{result.excluded.map(x=><div key={x.id} className="mt-2 text-sm"><b>{x.name}</b><p className="text-gray-600">{x.reason}</p></div>)}</div>}
       {result.warnings?.map(w=><p key={w} className="text-xs text-amber-800">{w}</p>)}
-      {trip&&result.feasible&&result.timeline.some(s=>s.kind==='stop')&&<button type="button" disabled={busy||!snapshot} onClick={save} className="w-full bg-brand-600 text-white rounded-xl p-3 font-bold">Save day &amp; progress</button>}
+      {trip&&result.feasible&&scheduledVisits>0&&<button type="button" disabled={busy||!snapshot} onClick={save} className="w-full bg-brand-600 text-white rounded-xl p-3 font-bold">Save day &amp; progress</button>}
       <p className="text-xs text-gray-500">Check holiday closures, special events and source accuracy before travel. {trip?'Saved day plans are separate from the existing itinerary.':'Nothing has been saved to your itinerary.'}</p>
     </div>}
   </section>;
