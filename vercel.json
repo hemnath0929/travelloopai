@@ -21,6 +21,10 @@
       "handle": "filesystem"
     },
     {
+      "src": "/(?:dashboard|create-trip|community|profile|trip/[0-9]+)/?$",
+      "dest": "frontend/index.html"
+    },
+    {
       "src": "/(.*)",
       "dest": "frontend/$1"
     }
