@@ -4,6 +4,7 @@ import { supabase } from './services/supabase';
 
 // Pages
 import Auth from './pages/Auth';
+import Landing from './pages/Landing';
 const Dashboard = lazy(() => import('./pages/Dashboard'));
 const CreateTrip = lazy(() => import('./pages/CreateTrip'));
 const TripDetails = lazy(() => import('./pages/TripDetails'));
@@ -45,12 +46,13 @@ function App() {
           <main className="flex-1">
             <Suspense fallback={<div className="p-8 text-center" role="status">Loading page…</div>}>
             <Routes>
-              <Route path="/" element={!session ? <Auth /> : <Navigate to="/dashboard" replace />} />
-              <Route path="/dashboard" element={session ? <Dashboard session={session} /> : <Navigate to="/" replace />} />
-              <Route path="/community" element={session ? <Community session={session} /> : <Navigate to="/" replace />} />
-              <Route path="/profile" element={session ? <Profile session={session} /> : <Navigate to="/" replace />} />
-              <Route path="/create-trip" element={session ? <CreateTrip session={session} /> : <Navigate to="/" replace />} />
-              <Route path="/trip/:id" element={session ? <TripDetails session={session} /> : <Navigate to="/" replace />} />
+              <Route path="/" element={!session ? <Landing /> : <Navigate to="/dashboard" replace />} />
+              <Route path="/login" element={!session ? <Auth /> : <Navigate to="/dashboard" replace />} />
+              <Route path="/dashboard" element={session ? <Dashboard session={session} /> : <Navigate to="/login" replace />} />
+              <Route path="/community" element={session ? <Community session={session} /> : <Navigate to="/login" replace />} />
+              <Route path="/profile" element={session ? <Profile session={session} /> : <Navigate to="/login" replace />} />
+              <Route path="/create-trip" element={session ? <CreateTrip session={session} /> : <Navigate to="/login" replace />} />
+              <Route path="/trip/:id" element={session ? <TripDetails session={session} /> : <Navigate to="/login" replace />} />
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
             </Suspense>

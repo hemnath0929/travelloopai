@@ -21,8 +21,11 @@
       "handle": "filesystem"
     },
     {
-      "src": "/(?:dashboard|create-trip|community|profile|trip/[0-9]+)/?$",
-      "dest": "frontend/index.html"
+      "src": "/((?:login|dashboard|create-trip|community|profile|trip/[0-9]+))/?$",
+      "dest": "frontend/index.html",
+      "headers": {
+        "X-Robots-Tag": "noindex, nofollow"
+      }
     },
     {
       "src": "/(.*)",
