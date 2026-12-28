@@ -8,7 +8,7 @@ const attribution='Powered by <a href="https://www.geoapify.com/">Geoapify</a> |
 function validPoint(p){return p&&Number.isFinite(p.lat)&&Number.isFinite(p.lng)&&Math.abs(p.lat)<=90&&Math.abs(p.lng)<=180;}
 function describeError(e){return e.status===422?'City or route is uncertain. Refine the city, state and country.':e.status===404?'No matching city or route found. Try different inputs.':e.status===429?'Location service rate limit reached. Retry later.':'Location service unavailable. No invented map results will be shown.';}
 
-export default function SmartMap({city,request=apiCall}) {
+export default function SmartMap({city,request=apiCall,onPlanPlaces}) {
   const [query,setQuery]=useState(city||''),[category,setCategory]=useState('sights');
   const [result,setResult]=useState(null),[selected,setSelected]=useState([]),[visited,setVisited]=useState([]);
   const [route,setRoute]=useState(null),[mode,setMode]=useState('drive'),[busy,setBusy]=useState(false),[error,setError]=useState('');
@@ -81,7 +81,7 @@ export default function SmartMap({city,request=apiCall}) {
       </form>
       {error&&<p role="alert" className="p-3 rounded-xl bg-red-50 text-red-800 text-sm">{error}</p>}
       {result&&<><p className="rounded-xl bg-brand-50 p-3 text-sm">Location: <b>{result.location.label}</b></p>
-        <div ref={mapEl} aria-label="Provider map and route" className="h-72 sm:h-96 rounded-xl border bg-gray-100 relative z-0"/>
+        <div ref={mapEl} aria-label="Provider map and route" className="h-72 sm:h-96 rounded-xl border bg-gray-100 relative z-0"/><div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-gray-600" aria-label="Map legend"><span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full bg-blue-600"/>Places</span><span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full bg-emerald-700"/>Selected</span>{route&&<span className="flex items-center gap-1.5"><span className="w-5 h-1 rounded-full bg-teal-600"/>Route</span>}{gps&&<span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full bg-red-600"/>You</span>}</div>
         {(!tileKey||tileError)&&<p className="text-xs text-gray-500">Street basemap unavailable; only provider-listed markers and calculated route geometry are displayed.</p>}
         {result.places.length===0&&<p className="text-sm text-gray-500">No named places found in this category.</p>}
         <div className="flex items-center justify-between"><h3 className="font-semibold">Places</h3><span className="bg-brand-50 text-brand-700 rounded-full px-3 py-1 text-xs font-semibold">{selected.length} selected</span></div><div className="space-y-2 max-h-80 overflow-y-auto pr-1">{result.places.map(p=><div key={p.id} className="border rounded-xl p-3 flex justify-between gap-3 items-center"><div className="min-w-0"><p className="font-semibold break-words">{p.name}</p><p className="text-xs text-gray-500 break-words">{p.address}</p><p className="text-[11px] text-amber-800 mt-1">Hours and price: unconfirmed</p></div><button type="button" disabled={busy||(!selected.includes(p.id)&&selected.length>=maxStops)} onClick={()=>toggle(p.id)} className="shrink-0 border rounded-lg px-2 py-2 text-sm font-bold text-brand-700 disabled:opacity-50">{selected.includes(p.id)?'Remove':'Select'}</button></div>)}</div>
@@ -98,7 +98,7 @@ export default function SmartMap({city,request=apiCall}) {
       </div>
       <button disabled={busy||remaining.length+(startGps&&gps?1:0)<2||remaining.length+(startGps&&gps?1:0)>7} onClick={calculate} className="w-full bg-brand-600 text-white rounded-xl p-3 font-bold disabled:opacity-50">Calculate route</button>
       {route&&<div className="border border-brand-200 rounded-xl p-4" aria-live="polite"><b>{(route.distance_m/1000).toFixed(1)} km · {Math.ceil(route.duration_seconds/60)} min estimated</b><p className="text-xs text-gray-600 mt-1">Estimate only · Add a travel buffer.</p></div>}
-      <p className="text-xs text-gray-500">Add stops to Day Planner to save your itinerary.</p>
+      {onPlanPlaces&&remaining.length>0?<button type="button" disabled={busy} onClick={()=>onPlanPlaces(remaining.map(id=>result.places.find(p=>p.id===id)).filter(Boolean).map(p=>({name:p.name,lat:p.lat,lng:p.lng})))} className="w-full border border-brand-300 rounded-xl p-3 font-semibold text-brand-700">Plan selected places ({remaining.length})</button>:<p className="text-xs text-gray-500">Add stops to Day Planner to save your itinerary.</p>}
     </div>}
   </section>;
 }

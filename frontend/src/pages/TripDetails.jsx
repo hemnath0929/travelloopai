@@ -11,6 +11,7 @@ import CurrentWeather from '../components/CurrentWeather';
 export default function TripDetails({ session, request = apiCall }) {
   const { id } = useParams();
   const [activeTab, setActiveTab] = useState('itinerary');
+  const [mapDraftStops,setMapDraftStops]=useState([]);
   const [loading, setLoading] = useState(true);
   const [trip, setTrip] = useState(null);
   const [aiLoading, setAiLoading] = useState(false);
@@ -222,10 +223,18 @@ export default function TripDetails({ session, request = apiCall }) {
       {/* Content */}
       <div className={`grid grid-cols-1 gap-5 ${activeTab==='budget'?'lg:grid-cols-3':''}`}>
         <div className={activeTab==='budget'?'lg:col-span-2':'min-w-0'}>
-          {activeTab === 'day planner' && <DayPlanner key={trip.id} trip={trip} />}
-          {activeTab === 'actual expenses' && <ActualExpenses key={trip.id} trip={trip} />}
+          {activeTab === 'day planner' && <DayPlanner key={trip.id} trip={trip} request={request} mapDraftStops={mapDraftStops} onMapDraftUsed={()=>setMapDraftStops([])} />}
+          {activeTab === 'actual expenses' && <ActualExpenses key={trip.id} trip={trip} request={request} />}
           {activeTab === 'itinerary' && (
             <div className="space-y-6">
+              {(!Array.isArray(trip.itinerary)||!trip.itinerary.length)&&<div className="bg-white border rounded-2xl p-6 sm:p-8 text-center">
+                <h2 className="text-xl font-bold text-gray-900">No itinerary draft yet</h2>
+                <p className="mt-2 text-gray-600 text-sm">Build your daily schedule or explore places first.</p>
+                <div className="flex flex-wrap justify-center gap-2 mt-5">
+                  <button onClick={()=>setActiveTab('day planner')} className="rounded-xl bg-brand-700 text-white px-4 py-3 font-semibold">Plan a day</button>
+                  <button onClick={()=>setActiveTab('map')} className="rounded-xl border border-gray-200 text-gray-700 px-4 py-3 font-semibold">Explore places</button>
+                </div>
+              </div>}
               {(Array.isArray(trip?.itinerary) ? trip.itinerary : []).map((day, idx) => {
                 return (
                   <div key={idx} className="glass p-6 rounded-2xl shadow-sm border border-gray-100">
@@ -331,7 +340,7 @@ export default function TripDetails({ session, request = apiCall }) {
           )}
 
           {activeTab === 'map' && (
-             <Suspense fallback={<p>Loading map…</p>}><SmartMap city={trip.cities} /></Suspense>
+             <Suspense fallback={<p>Loading map…</p>}><SmartMap city={trip.cities} request={request} onPlanPlaces={places=>{setMapDraftStops(places);setActiveTab('day planner');}} /></Suspense>
           )}
 
           {activeTab === 'eco' && (

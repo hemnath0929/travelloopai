@@ -247,8 +247,37 @@ const assert=require('node:assert/strict');
  await page.waitForTimeout(350);
  assert.deepEqual(errors,[],'map lifecycle emitted page errors');
  // Opening a blank trip never sends its data to AI automatically.
+ failPlaces=false;
  await page.goto('http://127.0.0.1:5173/qa/preview.html?mode=trip');
  await page.getByRole('heading',{name:'Fictional blank trip'}).waitFor();
+ await page.getByRole('heading',{name:'No itinerary draft yet'}).waitFor();
+ await page.getByRole('button',{name:'Explore places',exact:true}).click();
+ await page.getByRole('button',{name:'Find places'}).click();
+ await page.getByText('Gallery',{exact:true}).waitFor();
+ await page.getByRole('button',{name:'Select',exact:true}).first().click();
+ await page.getByRole('button',{name:'Plan selected places (1)',exact:true}).click();
+ await page.getByRole('button',{name:'Add to this day'}).click();
+ // A prior saved fixture on the selected day is preserved until explicitly loaded.
+ await page.getByText('Load your saved day first, then add the selected places.').waitFor();
+ await page.getByRole('button',{name:'Load saved day'}).click();
+ await page.getByText('Saved plan loaded.').waitFor();
+ // Existing fixture named Gallery should not duplicate when selected from map.
+ await page.getByRole('button',{name:'Add to this day'}).click();
+ await page.getByText('These places are already in your plan.').waitFor();
+ await page.getByRole('button',{name:'map',exact:true}).click();
+ await page.getByRole('button',{name:'Find places'}).click();
+ await page.getByText('Garden',{exact:true}).waitFor();
+ await page.getByRole('button',{name:'Select',exact:true}).nth(1).click();
+ await page.getByRole('button',{name:'Plan selected places (1)',exact:true}).click();
+ await page.getByLabel('Trip date').fill('2027-01-02');
+ await page.getByRole('button',{name:'Add to this day'}).click();
+ await page.getByText('1 places added to draft. Confirm their opening hours before checking the schedule.').waitFor();
+ assert.equal(await page.getByLabel('Place name').inputValue(),'Garden');
+ assert.equal(await page.getByLabel('Opening status').inputValue(),'unknown');
+ assert.equal(await page.getByRole('button',{name:'Save day & progress'}).count(),0);
+
+ await page.getByRole('button',{name:'itinerary',exact:true}).click();
+
  await page.getByText('More trip tools',{exact:true}).click();
  await page.getByRole('button',{name:'checklist',exact:true}).click();
  await page.getByText('Weather unavailable: service not configured.').waitFor();

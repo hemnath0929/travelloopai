@@ -18,7 +18,7 @@ export default function Navbar() {
         </Link>
         <div className="hidden md:flex items-center gap-6 font-medium text-gray-500">
           <Link to="/dashboard" className={`flex items-center gap-1 hover:text-brand-600 transition-colors ${location.pathname === '/dashboard' ? 'text-brand-600' : ''}`}><Compass className="w-4 h-4"/> My Trips</Link>
-          <Link to="/community" className={`flex items-center gap-1 hover:text-brand-600 transition-colors ${location.pathname === '/community' ? 'text-brand-600' : ''}`}><Users className="w-4 h-4"/> Community</Link>
+          <Link to="/community" className={`flex items-center gap-1 hover:text-brand-600 transition-colors ${location.pathname === '/community' ? 'text-brand-600' : ''}`}><Users className="w-4 h-4"/> Explore</Link>
         </div>
       </div>
       <div className="flex gap-4 items-center">

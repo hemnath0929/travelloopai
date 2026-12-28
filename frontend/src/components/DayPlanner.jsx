@@ -4,11 +4,12 @@ const minutes = value => {const [h,m]=String(value).split(':').map(Number);retur
 const clock = n => String(Math.floor(n/60)).padStart(2,'0')+':'+String(n%60).padStart(2,'0');
 const fieldClass='w-full block border border-gray-200 rounded-lg px-3 py-2 bg-white';
 function Field({label,children}) {return <label className="text-sm text-gray-700 font-medium">{label}{children}</label>;}
-export default function DayPlanner({ request = apiCall, trip }) {
+export default function DayPlanner({ request = apiCall, trip, mapDraftStops=[], onMapDraftUsed }) {
   const [selected,setSelected]=useState(trip?.start_date||'');
   const [day,setDay]=useState({start:'09:00',end:'18:00',hub:'',return_buffer:15,timezone:''});
   const [completed,setCompleted]=useState([]),[notice,setNotice]=useState('');
   const [snapshot,setSnapshot]=useState(null);
+  const [loadedDate,setLoadedDate]=useState(null);
   const [coords,setCoords]=useState({}),[matrixMode,setMatrixMode]=useState('drive'),[matrixBuffer,setMatrixBuffer]=useState(5),[matrixNotice,setMatrixNotice]=useState('');
   const baseMeal={enabled:false,location:'hub',start:'12:00',end:'12:30'};
   const [stops,setStops]=useState([]),[legs,setLegs]=useState([]);
@@ -23,7 +24,7 @@ export default function DayPlanner({ request = apiCall, trip }) {
   const locationOptions=locations.map(x=><option key={x.id} value={x.id}>{x.name}</option>);
   const addLeg=()=>invalidate(()=>setLegs(l=>[...l,{id:crypto.randomUUID(),start:'hub',end:stops[0]?.id||'',minutes:15,source:'',checked_on:''}]));
   const changeLeg=(id,key,value)=>invalidate(()=>setLegs(l=>l.map(x=>x.id===id?{...x,...(x.matrix_evidence?{source:"",checked_on:""}:{}),[key]:value,matrix_evidence:null}:x)));
-  const switchDate=value=>invalidate(()=>{setSelected(value);setStops([]);setLegs([]);setMeal(baseMeal);setCompleted([]);setCoords({});setMatrixNotice('');});
+  const switchDate=value=>invalidate(()=>{setSelected(value);setLoadedDate(null);setStops([]);setLegs([]);setMeal(baseMeal);setCompleted([]);setCoords({});setMatrixNotice('');});
   const matrixLocations=locations.filter(x=>x.id==='hub'||x.availability==='confirmed');
   const importMatrix=async()=>{
     setMatrixNotice('');setError('');
@@ -59,15 +60,40 @@ export default function DayPlanner({ request = apiCall, trip }) {
       setStops(p.stops.map(x=>({...x,opens:x.opens==null?'09:00':clock(x.opens),closes:x.closes==null?'17:00':clock(x.closes),last_admission:x.last_admission==null?'':clock(x.last_admission),source:x.source||'',checked_on:x.checked_on||''})));
       setLegs(p.legs.map(x=>({...x,id:crypto.randomUUID()})));
       setMeal(p.meal?{enabled:true,location:p.meal.location,start:clock(p.meal.start),end:clock(p.meal.end)}:baseMeal);
-      setCoords({});setMatrixNotice('');setCompleted(data.saved.completed);setSnapshot(p);setResult(data.result);setNotice('Saved plan loaded.');
+      setCoords({});setMatrixNotice('');setCompleted(data.saved.completed);setSnapshot(p);setResult(data.result);setNotice('Saved plan loaded.');setLoadedDate(selected);
     }catch{setError('Could not load the saved day. Your previous edits are unchanged.');}
+    finally{setBusy(false);}
+  };
+  const addMappedPlaces=async()=>{
+    if(!mapDraftStops.length||!trip||busy)return;
+    // A saved plan must be loaded before adding new stops; do not hide/replace it.
+    setBusy(true);setError('');setNotice('');
+    try{
+      const data=await request(endpoint());
+      if(data.saved&&loadedDate!==selected){setNotice('Load your saved day first, then add the selected places.');return;}
+      const existing=new Set(stops.map(s=>s.name.trim().toLowerCase()));
+      const candidates=[];
+      for(const place of mapDraftStops){
+        if(!place.name||existing.has(place.name.trim().toLowerCase()))continue;
+        existing.add(place.name.trim().toLowerCase());
+        candidates.push({...place,id:crypto.randomUUID()});
+      }
+      if(stops.length+candidates.length>7){setNotice('Only seven places fit in one day. Remove some stops or choose another date.');return;}
+      if(!candidates.length){setNotice('These places are already in your plan.');onMapDraftUsed?.();return;}
+      invalidate(()=>{
+        setStops(s=>[...s,...candidates.map(p=>({id:p.id,name:p.name,duration:45,availability:'unknown',opens:'09:00',closes:'17:00',source:'',last_admission:'',checked_on:''}))]);
+        setCoords(c=>({...c,...Object.fromEntries(candidates.map(p=>[p.id,{lat:p.lat,lng:p.lng}]))}));
+      });
+      setNotice(candidates.length+' places added to draft. Confirm their opening hours before checking the schedule.');
+      onMapDraftUsed?.();
+    }catch{setError('Could not check the saved day. Your current plan is unchanged.');}
     finally{setBusy(false);}
   };
   const save=async()=>{
     setBusy(true);setError('');setNotice('');
     try{
       const data=await request(endpoint(),{method:'PUT',body:JSON.stringify({plan:snapshot,completed})});
-      setSnapshot(data.saved.plan);setCompleted(data.saved.completed);setResult(data.result);setNotice('Day plan and progress saved.');
+      setSnapshot(data.saved.plan);setCompleted(data.saved.completed);setResult(data.result);setNotice('Day plan and progress saved.');setLoadedDate(selected);
     }catch{setError('Day could not be saved. Your edits are still here.');}
     finally{setBusy(false);}
   };
@@ -119,6 +145,7 @@ export default function DayPlanner({ request = apiCall, trip }) {
       </fieldset>
       <fieldset disabled={busy} className="space-y-3 border-t pt-4">
         <legend className="font-bold text-gray-900">2. Places to visit</legend>
+        {mapDraftStops.length>0&&<div className="rounded-xl border border-brand-200 bg-brand-50 p-3 flex flex-wrap items-center justify-between gap-2"><span className="text-sm font-semibold text-brand-800">{mapDraftStops.length} selected from map</span><button type="button" onClick={addMappedPlaces} className="bg-brand-700 rounded-lg px-3 py-2 text-sm font-semibold text-white">Add to this day</button></div>}
         {stops.map((s,i)=><div key={s.id} className="rounded-xl border p-3 space-y-3">
           <div className="flex justify-between"><b>Stop {i+1}</b><button type="button" onClick={()=>removeStop(s.id)} className="text-red-600 text-sm">Remove</button></div>
           <Field label="Place name"><input required value={s.name} onChange={e=>changeStop(s.id,'name',e.target.value)} maxLength={160} className={fieldClass}/></Field>

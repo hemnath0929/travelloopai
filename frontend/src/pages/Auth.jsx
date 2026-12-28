@@ -65,19 +65,11 @@ export default function Auth() {
               journey with <span className="text-transparent bg-clip-text bg-gradient-to-r from-brand-300 to-teal-200">AI</span>.
             </h1>
             <p className="text-lg text-brand-50 max-w-md font-light leading-relaxed">
-              Experience the future of travel planning. Smart itineraries, personalized recommendations, and seamless organization.
+              Create your trip, explore places, plan each day and keep track of your budget.
             </p>
           </div>
 
-          <div className="flex items-center gap-4 text-sm font-medium text-brand-100">
-            <div className="flex -space-x-3">
-              <img src="https://i.pravatar.cc/100?img=1" className="w-10 h-10 rounded-full border-2 border-brand-900 shadow-md" alt="user" />
-              <img src="https://i.pravatar.cc/100?img=2" className="w-10 h-10 rounded-full border-2 border-brand-900 shadow-md" alt="user" />
-              <img src="https://i.pravatar.cc/100?img=3" className="w-10 h-10 rounded-full border-2 border-brand-900 shadow-md" alt="user" />
-              <div className="w-10 h-10 rounded-full border-2 border-brand-900 shadow-md bg-brand-800 flex items-center justify-center text-xs font-bold">+2k</div>
-            </div>
-            <p>Join thousands of happy travelers</p>
-          </div>
+          <p className="text-sm font-medium text-brand-100">Plan places, routes and daily expenses in one workspace.</p>
         </div>
       </div>
 

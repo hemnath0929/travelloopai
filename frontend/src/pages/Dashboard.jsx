@@ -1,12 +1,13 @@
 import { useState, useEffect } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { Plus, MapPin, Calendar, ArrowRight, Search, CloudSun, Trophy, Globe, Leaf, Mic, MicOff } from 'lucide-react';
+import { Plus, MapPin, Calendar, ArrowRight, Search, Mic, MicOff } from 'lucide-react';
 import { apiCall } from '../services/api';
 import { INSPIRATIONS } from '../data/inspirations';
 
 export default function Dashboard({ session }) {
   const [trips, setTrips] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [loadError,setLoadError]=useState(false);
   const [searchPrompt, setSearchPrompt] = useState("");
   const navigate = useNavigate();
   const [isListening, setIsListening] = useState(false);
@@ -49,7 +50,7 @@ export default function Dashboard({ session }) {
         setTrips(data);
       } catch (error) {
         setTrips([]);
-        alert("Trips could not be loaded. Please try again.");
+        setLoadError(true);
       } finally {
         setLoading(false);
       }
@@ -91,7 +92,7 @@ export default function Dashboard({ session }) {
           </form>
 
           <div className="flex items-center gap-4 text-sm text-brand-100 font-medium">
-             <span>Trending:</span>
+             <span>Ideas:</span>
              {['Bali, Indonesia', 'Kyoto, Japan', 'Swiss Alps'].map(place => (
                <span 
                  key={place} 
@@ -108,28 +109,10 @@ export default function Dashboard({ session }) {
         </div>
       </div>
 
-      {/* Travel Stats Widget (Option 2) */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-8">
-        <div className="glass p-4 rounded-2xl border border-brand-100 flex items-center gap-4">
-          <div className="w-12 h-12 bg-blue-100 text-blue-600 rounded-full flex items-center justify-center shrink-0"><Globe className="w-6 h-6"/></div>
-          <div><p className="text-xs text-gray-500 font-bold uppercase">Countries</p><p className="text-xl font-black text-gray-900">4</p></div>
-        </div>
-        <div className="glass p-4 rounded-2xl border border-brand-100 flex items-center gap-4">
-          <div className="w-12 h-12 bg-orange-100 text-orange-600 rounded-full flex items-center justify-center shrink-0"><MapPin className="w-6 h-6"/></div>
-          <div><p className="text-xs text-gray-500 font-bold uppercase">Trips Planned</p><p className="text-xl font-black text-gray-900">{trips.length || 0}</p></div>
-        </div>
-        <div className="glass p-4 rounded-2xl border border-green-100 bg-green-50/50 flex items-center gap-4">
-          <div className="w-12 h-12 bg-green-100 text-green-600 rounded-full flex items-center justify-center shrink-0"><Leaf className="w-6 h-6"/></div>
-          <div><p className="text-xs text-green-600 font-bold uppercase">CO₂ Offset</p><p className="text-xl font-black text-green-700">140 kg</p></div>
-        </div>
-        <div className="glass p-4 rounded-2xl border border-purple-100 bg-purple-50/50 flex items-center gap-4">
-          <div className="w-12 h-12 bg-purple-100 text-purple-600 rounded-full flex items-center justify-center shrink-0"><Trophy className="w-6 h-6"/></div>
-          <div><p className="text-xs text-purple-600 font-bold uppercase">Traveler Level</p><p className="text-lg font-black text-purple-700 leading-tight">Gold Explorer</p></div>
-        </div>
+      <div className="bg-white border border-gray-200 rounded-2xl p-4 mb-6 flex items-center gap-3">
+        <MapPin className="w-6 h-6 text-brand-600"/>
+        <p className="font-semibold text-gray-700">Saved trips <span className="ml-2 text-gray-900">{loading?'…':loadError?'Unavailable':trips.length}</span></p>
       </div>
-
-
-
       <div className="mb-10">
         <div className="flex justify-between items-end mb-6">
           <h2 className="text-2xl font-bold text-gray-800">Your Trips</h2>
@@ -141,7 +124,7 @@ export default function Dashboard({ session }) {
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 animate-pulse">
             {[1, 2, 3].map(i => <div key={i} className="h-48 bg-gray-200 rounded-2xl"></div>)}
           </div>
-        ) : trips.length > 0 ? (
+        ) : loadError ? <p role="alert" className="rounded-xl bg-red-50 p-4 text-red-800">Trips could not be loaded. Refresh to try again.</p> : trips.length > 0 ? (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
             {trips.map(trip => (
               <Link to={`/trip/${trip.id}`} key={trip.id} className="group block">
@@ -173,9 +156,9 @@ export default function Dashboard({ session }) {
       </div>
 
       <div>
-        <h2 className="text-2xl font-bold mb-6 text-gray-800">Inspiration & Community Trips</h2>
+        <div className="flex justify-between items-center mb-4"><h2 className="text-2xl font-bold text-gray-800">Destination inspiration</h2><Link to="/community" className="text-brand-700 font-semibold text-sm">See all</Link></div>
         <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
-          {INSPIRATIONS.map((place, i) => (
+          {INSPIRATIONS.slice(0,12).map((place, i) => (
             <Link 
               key={i} 
               to={`/create-trip?prompt=${encodeURIComponent(`A 5-day trip to ${place.name}`)}`}
