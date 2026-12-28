@@ -95,3 +95,65 @@ def test_matrix_leg_saved_and_rounded_buffer_matches():
     assert plan_day(plan)["timeline"][0]["travel_source"]=="Geoapify route matrix estimate"
     leg["minutes"]=19
     with pytest.raises(ValidationError):DatedDayPlan(**p)
+
+
+def freeze_evidence_clock(monkeypatch, instant):
+    from datetime import datetime
+    import backend.planner as planner
+
+    frozen = datetime.fromisoformat(instant)
+    class FrozenDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            assert tz is not None, "Evidence validation must use an explicit timezone"
+            return frozen.astimezone(tz)
+    monkeypatch.setattr(planner, "datetime", FrozenDatetime)
+
+
+@pytest.mark.parametrize("zone,instant,local_day,future_day", [
+    ("Asia/Kolkata", "2026-12-28T18:45:00+00:00", "2026-12-29", "2026-12-30"),
+    ("America/Los_Angeles", "2026-12-29T00:15:00+00:00", "2026-12-28", "2026-12-29"),
+])
+def test_manual_evidence_uses_destination_calendar(monkeypatch, zone, instant, local_day, future_day):
+    freeze_evidence_clock(monkeypatch, instant)
+    p = dated()
+    p.update(timezone=zone, plan_date="2026-12-30", hub_name="Example hub")
+    p["stops"][0]["checked_on"] = local_day
+    p["legs"][0]["checked_on"] = local_day
+    DatedDayPlan(**p)
+    for group in ("stops", "legs"):
+        invalid = deepcopy(p)
+        invalid[group][0]["checked_on"] = future_day
+        with pytest.raises(ValidationError):
+            DatedDayPlan(**invalid)
+
+
+def test_manual_evidence_cannot_postdate_plan(monkeypatch):
+    freeze_evidence_clock(monkeypatch, "2026-12-28T18:45:00+00:00")
+    p = dated()
+    p["plan_date"] = "2026-12-28"
+    for group in ("stops", "legs"):
+        invalid = deepcopy(p)
+        invalid[group][0]["checked_on"] = "2026-12-29"
+        with pytest.raises(ValidationError):
+            DatedDayPlan(**invalid)
+
+
+def test_existing_matrix_evidence_preserves_utc_date(monkeypatch):
+    freeze_evidence_clock(monkeypatch, "2026-12-28T18:45:00+00:00")
+    p = dated()
+    p["plan_date"] = "2026-12-29"
+    leg = p["legs"][0]
+    leg.update(source="Geoapify route matrix estimate", minutes=20,
+               checked_on="2026-12-28", matrix_evidence={
+        "provider": "Geoapify", "mode": "walk",
+        "retrieved_at": "2026-12-28T18:40:00Z", "duration_seconds": 901,
+        "distance_m": 2000, "buffer_minutes": 4,
+        "from_point": {"lat": 10, "lng": 20}, "to_point": {"lat": 10.01, "lng": 20.01}})
+    saved = SavedDayPlan(plan=p, completed=["a"])
+    reloaded = SavedDayPlan.model_validate_json(saved.model_dump_json())
+    assert str(reloaded.plan.legs[0].checked_on) == "2026-12-28"
+    assert reloaded.plan.legs[0].matrix_evidence == saved.plan.legs[0].matrix_evidence
+    leg["checked_on"] = "2026-12-29"  # Do not rewrite provider UTC provenance.
+    with pytest.raises(ValidationError):
+        DatedDayPlan(**p)

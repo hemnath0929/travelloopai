@@ -6,7 +6,7 @@ whether an external source is truthful. Minutes refer to one local calendar day.
 from pydantic import BaseModel, Field, model_validator, AwareDatetime
 from typing import Literal
 from itertools import permutations
-from datetime import date, timezone
+from datetime import date, datetime, timezone
 from math import ceil
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -117,19 +117,25 @@ class DatedDayPlan(DayPlan):
     @model_validator(mode="after")
     def validate_evidence(self):
         try:
-            ZoneInfo(self.timezone)
+            destination_zone = ZoneInfo(self.timezone)
         except (ZoneInfoNotFoundError, ValueError):
             raise ValueError("Use a valid IANA timezone")
         if not self.hub_name.strip():
             raise ValueError("Hub name required")
+        now = datetime.now(timezone.utc)
+        manual_limit = min(now.astimezone(destination_zone).date(), self.plan_date)
+        # Imported checked_on is the UTC date of its provider timestamp.
+        # Preserve the existing UTC calendar contract for saved matrix legs.
+        imported_limit = min(now.date(), self.plan_date)
         for stop in self.stops:
             if stop.availability != "unknown" and (
                 not stop.source or not stop.source.strip() or not stop.checked_on
-                or stop.checked_on > min(date.today(), self.plan_date)
+                or stop.checked_on > manual_limit
             ):
                 raise ValueError("Checked opening status requires source and evidence date")
         for leg in self.legs:
-            if not leg.source.strip() or not leg.checked_on or leg.checked_on > min(date.today(), self.plan_date):
+            limit = imported_limit if leg.matrix_evidence else manual_limit
+            if not leg.source.strip() or not leg.checked_on or leg.checked_on > limit:
                 raise ValueError("Travel leg requires source and evidence date")
         return self
 
