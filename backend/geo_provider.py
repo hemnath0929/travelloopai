@@ -43,6 +43,20 @@ class RouteRequest(BaseModel):
             raise ValueError("Adjacent route points must differ")
         return self
 
+class NamedPoint(Point):
+    id: str = Field(min_length=1,max_length=80)
+
+class MatrixRequest(BaseModel):
+    points: list[NamedPoint] = Field(min_length=2,max_length=3)
+    mode: Mode = "drive"
+    buffer_minutes: int = Field(default=5,ge=0,le=60)
+
+    @model_validator(mode="after")
+    def unique_points(self):
+        if len({p.id for p in self.points}) != len(self.points) or len({(p.lat,p.lng) for p in self.points}) != len(self.points):
+            raise ValueError("Locations and coordinates must be distinct")
+        return self
+
 class PlaceRequest(BaseModel):
     city: str = Field(min_length=2,max_length=200)
     category: Category = "sights"
@@ -62,12 +76,18 @@ def point(lon,lat):
 # distributed request/quota limiter across all instances before public release.
 _lock = threading.Lock()
 _window = []
-def permit():
+_matrix_window = []
+def permit(matrix=False):
     now=time.monotonic()
     with _lock:
         _window[:] = [t for t in _window if now-t < 60]
         if len(_window)>=30:
             raise ProviderError("Location service rate limit reached. Retry later.",429)
+        if matrix:
+            _matrix_window[:] = [t for t in _matrix_window if now-t < 60]
+            if len(_matrix_window)>=4:
+                raise ProviderError("Route import limit reached. Retry later.",429)
+            _matrix_window.append(now)
         _window.append(now)
 
 class Geoapify:
@@ -83,15 +103,16 @@ class Geoapify:
             raise ProviderError("Place and route provider is not configured")
         return cls(os.getenv("GEOAPIFY_API_KEY"))
 
-    def fetch(self,path,params):
-        if path not in {"/v1/geocode/search","/v2/places","/v1/routing"}:
+    def fetch(self,path,params,body=None):
+        if path not in {"/v1/geocode/search","/v2/places","/v1/routing","/v1/routematrix"}:
             raise ProviderError()
-        permit()
+        matrix=path=="/v1/routematrix"
+        permit(matrix=matrix)
         try:
             with httpx.Client(base_url="https://api.geoapify.com", timeout=httpx.Timeout(10,connect=4), follow_redirects=False,
                               transport=self.transport) as client:
                 # Do not log URLs, raw responses, coordinates, or credentials.
-                with client.stream("GET",path,params={**params,"apiKey":self.key}) as response:
+                with client.stream("POST" if matrix else "GET",path,params={**params,"apiKey":self.key},**({"json":body} if matrix else {})) as response:
                     if response.status_code == 429:
                         raise ProviderError("Location service quota reached. Retry later.",429)
                     if response.status_code != 200:
@@ -188,3 +209,39 @@ class Geoapify:
                     "evidence":"Provider route estimate, not live traffic or a guaranteed arrival time."}
         except (KeyError,IndexError,ValueError,TypeError,AttributeError):
             raise ProviderError() from None
+
+    def matrix(self,request):
+        # Explicit small import only; a separate flag protects provider quota.
+        if os.getenv("GEOAPIFY_MATRIX_ENABLED","").lower() != "true":
+            raise ProviderError("Route import is not enabled")
+        points=[{"location":[p.lng,p.lat]} for p in request.points]
+        raw=self.fetch("/v1/routematrix",{},{"mode":request.mode,"sources":points,"targets":points,"units":"metric"})
+        cells=raw.get("sources_to_targets")
+        n=len(points)
+        if not isinstance(cells,list) or len(cells)!=n or any(not isinstance(row,list) or len(row)!=n for row in cells):
+            raise ProviderError()
+        legs=[]; missing=[]; retrieved=timestamp()
+        for i,row in enumerate(cells):
+            for j,cell in enumerate(row):
+                if i==j: continue
+                a,b=request.points[i],request.points[j]
+                pair={"start":a.id,"end":b.id}
+                if cell is None:
+                    missing.append(pair); continue
+                if not isinstance(cell,dict) or cell.get("source_index")!=i or cell.get("target_index")!=j:
+                    raise ProviderError()
+                seconds,distance=cell.get("time"),cell.get("distance")
+                if seconds is None or distance is None:
+                    missing.append(pair); continue
+                if not number(seconds) or not number(distance) or seconds<=0 or distance<=0:
+                    raise ProviderError()
+                minutes=math.ceil(seconds/60)+request.buffer_minutes
+                if minutes>1440:
+                    missing.append(pair); continue
+                legs.append({**pair,"minutes":minutes,"source":"Geoapify route matrix estimate",
+                    "checked_on":retrieved[:10],"matrix_evidence":{"provider":"Geoapify","mode":request.mode,
+                        "retrieved_at":retrieved,"duration_seconds":seconds,"distance_m":distance,
+                        "buffer_minutes":request.buffer_minutes,"from_point":{"lat":a.lat,"lng":a.lng},
+                        "to_point":{"lat":b.lat,"lng":b.lng}}})
+        return {"legs":legs,"missing":missing,"baseline_credits":n*n,"attribution":ATTRIBUTION,
+                "evidence":"Directional estimates with user buffer; not live traffic or guaranteed arrival."}

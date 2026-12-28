@@ -6,10 +6,10 @@ from pydantic import BaseModel, Field, model_validator
 from typing import List, Optional
 if __package__:
     from .planner import DayPlan, DatedDayPlan, SavedDayPlan, plan_day
-    from .geo_provider import Geoapify, ProviderError, RouteRequest, Category
+    from .geo_provider import Geoapify, ProviderError, RouteRequest, MatrixRequest, Category
 else:
     from planner import DayPlan, DatedDayPlan, SavedDayPlan, plan_day
-    from geo_provider import Geoapify, ProviderError, RouteRequest, Category
+    from geo_provider import Geoapify, ProviderError, RouteRequest, MatrixRequest, Category
 from datetime import date
 from decimal import Decimal
 import os
@@ -387,6 +387,11 @@ def provider_call(fn):
 @app.get("/places", dependencies=[Depends(require_user)])
 def get_places(city: str = Query(min_length=2,max_length=200), category: Category = "sights"):
     return provider_call(lambda provider: provider.places(city,category))
+
+
+@app.post("/route-matrix", dependencies=[Depends(require_user)])
+def get_route_matrix(request: MatrixRequest):
+    return provider_call(lambda provider: provider.matrix(request))
 
 
 @app.post("/route", dependencies=[Depends(require_user)])

@@ -8,7 +8,7 @@ const assert=require('node:assert/strict');
  const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||chromium.executablePath(),headless:true,args:['--no-sandbox']});
  const page=await browser.newPage({viewport:{width:412,height:915},deviceScaleFactor:1,isMobile:true,hasTouch:true});
  const errors=[];page.on('pageerror',e=>errors.push(e.message));
- const rows=[]; const savedDays=new Map(); let failPlaces=false;
+ const rows=[]; const savedDays=new Map(); let failPlaces=false; let matrixCalls=0;
  await page.route('**/*',route=>{const u=new URL(route.request().url());return ['127.0.0.1','localhost'].includes(u.hostname)?route.continue():route.abort();});
  await page.route('**/qa-api/**',async route=>{
    const req=route.request(),path=new URL(req.url()).pathname;
@@ -19,6 +19,19 @@ const assert=require('node:assert/strict');
    if(path.endsWith('/route')){
      const body=req.postDataJSON();assert.equal(body.points.length,2);assert.equal(body.mode,'walk');
      return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({distance_m:2400,duration_seconds:540,geometry:{type:'LineString',coordinates:[[20.01,10.01],[20.02,10.02]]}})});
+   }
+   if(path.endsWith('/route-matrix')){
+      matrixCalls++;
+      const body=req.postDataJSON(),points=body.points;
+      assert.equal(points.length,3);
+      const legs=[],missing=[];
+      for(let i=0;i<3;i++)for(let j=0;j<3;j++)if(i!==j){
+        const pair={start:points[i].id,end:points[j].id};
+        if(i===2&&j===0){missing.push(pair);continue;}
+        const seconds=i===1&&j===2?780:i===2&&j===1?1260:601;
+        legs.push({...pair,minutes:Math.ceil(seconds/60)+body.buffer_minutes,source:'Geoapify route matrix estimate',checked_on:'2026-01-01',matrix_evidence:{provider:'Geoapify',mode:body.mode,retrieved_at:'2026-01-01T12:00:00Z',duration_seconds:seconds,distance_m:2000,buffer_minutes:body.buffer_minutes,from_point:{lat:points[i].lat,lng:points[i].lng},to_point:{lat:points[j].lat,lng:points[j].lng}}});
+      }
+      return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({legs,missing,baseline_credits:9})});
    }
    if(path.includes('/day-plans/')){
       if(req.method()==='PUT'){
@@ -94,6 +107,32 @@ const assert=require('node:assert/strict');
  await page.getByLabel('Return buffer (minutes)').fill('15');
  await page.getByRole('button',{name:'Check day schedule'}).click();
  await page.getByRole('heading',{name:'No feasible schedule'}).waitFor();
+ // Existing date plan is still in the form; remove return buffer conflict.
+ await page.getByLabel('Return buffer (minutes)').fill('0');
+ await page.getByText('Import route estimates (optional)',{exact:true}).click();
+ for (const [name,lat,lng] of [['Example hub','10','20'],['Gallery','10.01','20.01'],['Garden','10.02','20.02']]){
+   await page.getByLabel(name+' latitude').fill(lat);
+   await page.getByLabel(name+' longitude').fill(lng);
+ }
+ await page.getByLabel('Import travel mode').selectOption('walk');
+ await page.getByLabel('Extra minutes per journey').fill('2');
+ assert.equal(matrixCalls,0,'never auto import while editing');
+ await page.getByRole('button',{name:'Import route estimates',exact:true}).click();
+ await page.getByText(/new legs imported; .*existing legs kept/).waitFor();
+ assert.equal(matrixCalls,1);
+ assert(await page.getByText(/Unavailable: Garden → Example hub/).count());
+ assert(await page.getByText('Imported estimate',{exact:true}).count()===3);
+ assert.equal(await page.getByLabel('Travel minutes including buffer').first().inputValue(),'20','manual leg retained');
+ assert(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),'route import has horizontal overflow');
+ if(process.env.QA_SCREENSHOT_DIR)await page.locator('details').screenshot({path:process.env.QA_SCREENSHOT_DIR+'/TravelLoop-route-import-QA.png'});
+ await page.getByRole('button',{name:'Check day schedule'}).click();
+ await page.getByRole('heading',{name:'Feasible with supplied data'}).waitFor();
+ await page.getByRole('button',{name:'Save day & progress'}).click();
+ await page.getByText('Day plan and progress saved.').waitFor();
+ await page.getByRole('button',{name:'Load saved day'}).click();
+ await page.getByText('Saved plan loaded.').waitFor();
+ assert(await page.getByText('Imported estimate',{exact:true}).count()===3);
+ assert.equal(matrixCalls,1,'save/load must not requery provider');
  await page.goto('http://127.0.0.1:5173/qa/preview.html?mode=expenses');
  await page.getByLabel('Amount',{exact:true}).fill('600');
  await page.getByRole('button',{name:'Record expense'}).click();
@@ -126,5 +165,5 @@ const assert=require('node:assert/strict');
  await page.getByRole('button',{name:/sign in|log in|login/i}).or(page.getByText(/sign in|log in|login/i)).first().waitFor({state:'visible'});
  assert.deepEqual(errors,[]);
  await browser.close();
- console.log('Mobile UI: date-specific planner, saved progress and load isolation, return-buffer rejection, actual expense and currency isolation, provider map route and unavailable-state fixtures passed; no overflow or page errors.');
+ console.log('Mobile UI: date-specific planner, saved progress and load isolation, route matrix import, return-buffer rejection, actual expense and currency isolation, provider map route and unavailable-state fixtures passed; no overflow or page errors.');
 })().catch(e=>{console.error(e);process.exit(1);});

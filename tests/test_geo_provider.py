@@ -13,9 +13,9 @@ ROUTE={"features":[{"geometry":{"type":"MultiLineString","coordinates":[[[20.01,
 
 @pytest.fixture(autouse=True)
 def isolate():
-    geo_provider._window.clear()
+    geo_provider._window.clear();geo_provider._matrix_window.clear()
     yield
-    geo_provider._window.clear()
+    geo_provider._window.clear();geo_provider._matrix_window.clear()
 
 def configured(geocode=CITY,places=PLACES,route=ROUTE,status=200):
     calls=[]
@@ -94,4 +94,60 @@ def test_network_timeout_safe_error():
 def test_bounded_rate_guard():
     provider,calls=configured();geo_provider._window[:]=[geo_provider.time.monotonic()]*30
     with pytest.raises(ProviderError) as e:provider.places("Fixture","food")
+    assert e.value.status==429 and not calls
+
+from backend.geo_provider import MatrixRequest
+
+MATRIX_POINTS=[{"id":"hub","lat":10,"lng":20},{"id":"a","lat":10.01,"lng":20.01},{"id":"b","lat":10.02,"lng":20.02}]
+def matrix_fixture():
+    return {"sources_to_targets":[[
+        {"source_index":i,"target_index":j,"time":None if (i,j)==(2,0) else 780 if (i,j)==(1,2) else 1260 if (i,j)==(2,1) else 601,
+         "distance":None if (i,j)==(2,0) else 2000} for j in range(3)] for i in range(3)]}
+
+def matrix_adapter(raw, monkeypatch):
+    import json
+    monkeypatch.setenv("GEOAPIFY_MATRIX_ENABLED","true")
+    geo_provider._matrix_window.clear()
+    calls=[]
+    def respond(req):
+        assert req.method=="POST" and req.url.path=="/v1/routematrix"
+        body=json.loads(req.content)
+        assert body["sources"]==body["targets"]==[{"location":[p["lng"],p["lat"]]} for p in MATRIX_POINTS]
+        assert body["mode"]=="walk" and body["units"]=="metric"
+        calls.append(body)
+        return httpx.Response(200,json=raw)
+    return Geoapify("fixture",httpx.MockTransport(respond)),calls
+
+def test_matrix_direction_null_buffer_and_source(monkeypatch):
+    provider,calls=matrix_adapter(matrix_fixture(),monkeypatch)
+    data=provider.matrix(MatrixRequest(points=MATRIX_POINTS,mode="walk",buffer_minutes=2))
+    legs={(l["start"],l["end"]):l for l in data["legs"]}
+    assert legs["a","b"]["minutes"]==15 and legs["b","a"]["minutes"]==23
+    assert legs["hub","a"]["minutes"]==13
+    assert legs["a","b"]["matrix_evidence"]["duration_seconds"]==780
+    assert data["missing"]==[{"start":"b","end":"hub"}] and ("b","hub") not in legs
+    assert data["baseline_credits"]==9 and len(calls)==1
+
+def test_matrix_disabled_and_bound(monkeypatch):
+    from pydantic import ValidationError
+    provider,calls=matrix_adapter(matrix_fixture(),monkeypatch)
+    monkeypatch.setenv("GEOAPIFY_MATRIX_ENABLED","false")
+    with pytest.raises(ProviderError):provider.matrix(MatrixRequest(points=MATRIX_POINTS,mode="walk"))
+    assert not calls
+    with pytest.raises(ValidationError):MatrixRequest(points=MATRIX_POINTS+[{"id":"c","lat":11,"lng":21}])
+    with pytest.raises(ValidationError):MatrixRequest(points=[MATRIX_POINTS[0],MATRIX_POINTS[0]])
+
+@pytest.mark.parametrize("bad",["shape","index","negative"])
+def test_matrix_malformed_rejected(monkeypatch,bad):
+    raw=matrix_fixture()
+    if bad=="shape":raw["sources_to_targets"].pop()
+    if bad=="index":raw["sources_to_targets"][0][1]["target_index"]=2
+    if bad=="negative":raw["sources_to_targets"][0][1]["time"]=-1
+    provider,_=matrix_adapter(raw,monkeypatch)
+    with pytest.raises(ProviderError):provider.matrix(MatrixRequest(points=MATRIX_POINTS,mode="walk"))
+
+def test_matrix_local_guard(monkeypatch):
+    provider,calls=matrix_adapter(matrix_fixture(),monkeypatch)
+    geo_provider._matrix_window[:]=[geo_provider.time.monotonic()]*4
+    with pytest.raises(ProviderError) as e:provider.matrix(MatrixRequest(points=MATRIX_POINTS,mode="walk"))
     assert e.value.status==429 and not calls

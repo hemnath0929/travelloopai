@@ -3,10 +3,11 @@
 Input evidence is caller-supplied; this verifies scheduling constraints, not
 whether an external source is truthful. Minutes refer to one local calendar day.
 """
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, model_validator, AwareDatetime
 from typing import Literal
 from itertools import permutations
-from datetime import date
+from datetime import date, timezone
+from math import ceil
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
@@ -35,12 +36,37 @@ class Stop(BaseModel):
         return self
 
 
+class EvidencePoint(BaseModel):
+    lat: float = Field(ge=-90,le=90,allow_inf_nan=False)
+    lng: float = Field(ge=-180,le=180,allow_inf_nan=False)
+
+class MatrixEvidence(BaseModel):
+    provider: Literal["Geoapify"]
+    mode: Literal["drive","walk","bicycle"]
+    retrieved_at: AwareDatetime
+    duration_seconds: float = Field(gt=0,le=86400,allow_inf_nan=False)
+    distance_m: float = Field(gt=0,allow_inf_nan=False)
+    buffer_minutes: int = Field(ge=0,le=60)
+    from_point: EvidencePoint
+    to_point: EvidencePoint
+
 class Leg(BaseModel):
     start: str = Field(min_length=1, max_length=80)
     end: str = Field(min_length=1, max_length=80)
     minutes: int = Field(gt=0, le=1440)
     source: str = Field(min_length=1, max_length=300)
     checked_on: date | None = None
+    matrix_evidence: MatrixEvidence | None = None
+
+    @model_validator(mode="after")
+    def validate_matrix(self):
+        e=self.matrix_evidence
+        if e and (self.minutes != ceil(e.duration_seconds/60)+e.buffer_minutes
+                  or self.source != "Geoapify route matrix estimate"
+                  or self.checked_on != e.retrieved_at.astimezone(timezone.utc).date()
+                  or e.from_point == e.to_point):
+            raise ValueError("Imported route evidence does not match the leg")
+        return self
 
 
 class Break(BaseModel):
@@ -69,6 +95,13 @@ class DayPlan(BaseModel):
         pairs = [(l.start, l.end) for l in self.legs]
         if len(set(pairs)) != len(pairs) or any(a == b or a not in locations or b not in locations for a,b in pairs):
             raise ValueError("Legs must be unique, directed, and reference known locations")
+        imported_positions={}
+        for leg in self.legs:
+            if not leg.matrix_evidence: continue
+            for loc,point in [(leg.start,leg.matrix_evidence.from_point),(leg.end,leg.matrix_evidence.to_point)]:
+                if loc in imported_positions and imported_positions[loc] != point:
+                    raise ValueError("Imported legs disagree on a location's coordinates")
+                imported_positions[loc]=point
         if self.meal and (self.meal.location not in locations or
                           (self.meal.location != self.hub and not any(s.id == self.meal.location and s.availability == "confirmed" and s.opens <= self.meal.start < self.meal.end <= s.closes and (s.last_admission is None or self.meal.start <= s.last_admission) for s in self.stops)) or
                           not self.start <= self.meal.start < self.meal.end <= self.end):
@@ -116,6 +149,7 @@ class SavedDayPlan(BaseModel):
 
 def plan_day(p: DayPlan) -> dict:
     legs = {(l.start, l.end): l.minutes for l in p.legs}
+    sources = {(l.start, l.end):l.source for l in p.legs}
     stops = {s.id: s for s in p.stops if s.availability == "confirmed"}
     def travel(a, b):
         return 0 if a == b else legs.get((a,b))
@@ -144,7 +178,7 @@ def plan_day(p: DayPlan) -> dict:
                     timeline.append({"kind":"stop" if stop else "meal", "id":item,
                                      "location":location, "name": stop.name if stop else "Meal break",
                                      "arrival":arrival,"start":begin,"end":finish,
-                                     "travel_minutes":leg})
+                                     "travel_minutes":leg,"travel_source":sources.get((at,location))})
                     t, at = finish, location
                 else:
                     leg = travel(at, p.hub)

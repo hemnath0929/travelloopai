@@ -24,11 +24,14 @@
 - Leaflet bundled locally; separate restricted browser tile key; required attribution, explicit GPS consent and cleanup. Visited marks exclude stops from the next manually requested route.
 - Google Gen AI SDK with explicit model and JSON response; pinned Python dependency lock, React Router and frontend dependency updates, local release-check script.
 
+- Explicit small Geoapify matrix import (separate opt-in server flag): directional seconds/meters, timestamp, mode, points, user buffer; preserves existing manual legs, surfaces missing routes and saves evidence with the day. No automatic provider calls. Rechecks preserve completed IDs that remain scheduled. Live matrix credits/coverage not tested.
+- [Staging and release checklist](docs/STAGING-RELEASE-CHECKLIST.md) covers real sign-in/owner isolation, independent SMTP gate, provider credits, monitoring/privacy and rollback.
+
 ## Remaining before public release
 1. **Staging/security**: separate Supabase project, backups, apply migrations 001, 002
    003 and 004, test login and two-user isolation with real sessions. Confirm configured Gemini model and actual account access. Complete a distributed rate/quota limiter and structured monitoring without personal data.
 2. **Provider selection**: Geoapify documented support for Leaflet, places and routing is implemented; confirm a staging key, quota, terms, actual coverage and attribution. Opening-hours and price evidence are not automatically available. Use independent verified sources. Keep provenance and uncertainty; do not use public demo routing endpoints or reuse keys blindly.
-3. **Planner**: direct provider route import, automatic multi-day allocation, departure and
+3. **Planner**: automatic multi-day allocation, concurrent editing protection, departure and
    return times, overnight stays, DST-aware travel duration, transit,
    meal/rest breaks, costs and re-planning. AI ranks known candidates rather
    than fabricating IDs. Test closed days, missing legs, route conflicts, tight

@@ -270,3 +270,9 @@ def test_load_day_recalculates():
     assert result.status_code==200
     assert result.json()["result"]["return_at"]==625
     assert result.json()["saved"]["completed"]==["a"]
+
+def test_route_matrix_requires_authenticated_configured_service():
+    body={"points":[{"id":"hub","lat":10,"lng":20},{"id":"a","lat":11,"lng":21}]}
+    assert client.post("/route-matrix",json=body).status_code==401
+    context()
+    assert client.post("/route-matrix",json=body).status_code==503

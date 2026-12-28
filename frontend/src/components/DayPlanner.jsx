@@ -9,20 +9,45 @@ export default function DayPlanner({ request = apiCall, trip }) {
   const [day,setDay]=useState({start:'09:00',end:'18:00',hub:'',return_buffer:15,timezone:''});
   const [completed,setCompleted]=useState([]),[notice,setNotice]=useState('');
   const [snapshot,setSnapshot]=useState(null);
+  const [coords,setCoords]=useState({}),[matrixMode,setMatrixMode]=useState('drive'),[matrixBuffer,setMatrixBuffer]=useState(5),[matrixNotice,setMatrixNotice]=useState('');
   const baseMeal={enabled:false,location:'hub',start:'12:00',end:'12:30'};
   const [stops,setStops]=useState([]),[legs,setLegs]=useState([]);
   const [meal,setMeal]=useState({enabled:false,location:'hub',start:'12:00',end:'12:30'});
   const [result,setResult]=useState(null),[error,setError]=useState(''),[busy,setBusy]=useState(false);
-  const invalidate=fn=>{setResult(null);setSnapshot(null);setCompleted([]);setNotice('');setError('');fn();};
-  const updateDay=e=>invalidate(()=>setDay({...day,[e.target.name]:e.target.value}));
+  const invalidate=fn=>{setResult(null);setSnapshot(null);setNotice('');setError('');fn();};
+  const updateDay=e=>invalidate(()=>{setDay({...day,[e.target.name]:e.target.value});if(e.target.name==='hub'){setCoords(c=>({...c,hub:{}}));setLegs(ls=>ls.filter(l=>!l.matrix_evidence||!(l.start==='hub'||l.end==='hub')));}});
   const addStop=()=>invalidate(()=>setStops(s=>[...s,{id:crypto.randomUUID(),name:'',duration:45,availability:'unknown',opens:'09:00',closes:'17:00',source:'',last_admission:'',checked_on:''}]));
-  const changeStop=(id,key,value)=>invalidate(()=>setStops(s=>s.map(x=>x.id===id?{...x,[key]:value}:x)));
+  const changeStop=(id,key,value)=>invalidate(()=>{setStops(s=>s.map(x=>x.id===id?{...x,[key]:value}:x));if(key==='name'){setCoords(c=>({...c,[id]:{}}));setLegs(ls=>ls.filter(l=>!l.matrix_evidence||(l.start!==id&&l.end!==id)));setCompleted(c=>c.filter(x=>x!==id));}});
   const removeStop=(id)=>invalidate(()=>{setStops(s=>s.filter(x=>x.id!==id));setLegs(l=>l.filter(x=>x.start!==id&&x.end!==id));if(meal.location===id)setMeal({...meal,location:'hub'});});
   const locations=[{id:'hub',name:day.hub || 'Start / return hub'},...stops.map((x,i)=>({...x,name:x.name||'Stop '+(i+1)}))];
   const locationOptions=locations.map(x=><option key={x.id} value={x.id}>{x.name}</option>);
   const addLeg=()=>invalidate(()=>setLegs(l=>[...l,{id:crypto.randomUUID(),start:'hub',end:stops[0]?.id||'',minutes:15,source:'',checked_on:''}]));
-  const changeLeg=(id,key,value)=>invalidate(()=>setLegs(l=>l.map(x=>x.id===id?{...x,[key]:value}:x)));
-  const switchDate=value=>invalidate(()=>{setSelected(value);setStops([]);setLegs([]);setMeal(baseMeal);});
+  const changeLeg=(id,key,value)=>invalidate(()=>setLegs(l=>l.map(x=>x.id===id?{...x,...(x.matrix_evidence?{source:"",checked_on:""}:{}),[key]:value,matrix_evidence:null}:x)));
+  const switchDate=value=>invalidate(()=>{setSelected(value);setStops([]);setLegs([]);setMeal(baseMeal);setCompleted([]);setCoords({});setMatrixNotice('');});
+  const matrixLocations=locations.filter(x=>x.id==='hub'||x.availability==='confirmed');
+  const importMatrix=async()=>{
+    setMatrixNotice('');setError('');
+    const points=matrixLocations.map(x=>({id:x.id,lat:Number(coords[x.id]?.lat),lng:Number(coords[x.id]?.lng)}));
+    if(matrixLocations.length<2||matrixLocations.length>3||matrixLocations.some(x=>!String(coords[x.id]?.lat??'').trim()||!String(coords[x.id]?.lng??'').trim())||points.some(x=>!Number.isFinite(x.lat)||!Number.isFinite(x.lng)||Math.abs(x.lat)>90||Math.abs(x.lng)>180)){
+      setMatrixNotice('Enter distinct latitude and longitude for the hub and one or two confirmed stops.');return;
+    }
+    if(!Number.isInteger(Number(matrixBuffer))||Number(matrixBuffer)<0||Number(matrixBuffer)>60||String(matrixBuffer).trim()===''){
+      setMatrixNotice('Buffer must be a whole number from 0 to 60 minutes.');return;
+    }
+    const samePoint=(a,b)=>a.lat===b.lat&&a.lng===b.lng;
+    if(legs.some(l=>l.matrix_evidence&&((points.some(p=>p.id===l.start&&!samePoint(p,l.matrix_evidence.from_point)))||(points.some(p=>p.id===l.end&&!samePoint(p,l.matrix_evidence.to_point)))))){
+      setMatrixNotice('Coordinates disagree with previously imported legs. Remove those imported legs before changing coordinates.');return;
+    }
+    setBusy(true);
+    try{
+      const data=await request('/route-matrix',{method:'POST',body:JSON.stringify({points,mode:matrixMode,buffer_minutes:Number(matrixBuffer)})});
+      const fresh=data.legs.filter(l=>!legs.some(old=>old.start===l.start&&old.end===l.end));
+      if(fresh.length)invalidate(()=>setLegs(v=>[...v,...fresh.map(l=>({...l,id:crypto.randomUUID()}))]));
+      const missing=data.missing.map(l=>matrixLocations.find(x=>x.id===l.start)?.name+' → '+matrixLocations.find(x=>x.id===l.end)?.name);
+      setMatrixNotice(fresh.length+' new legs imported; '+(data.legs.length-fresh.length)+' existing legs kept.'+(missing.length?' Unavailable: '+missing.join('; ')+'.':''));
+    }catch{setMatrixNotice('Route import unavailable. Existing manual legs are unchanged.');}
+    finally{setBusy(false);}
+  };
   const endpoint=()=>'/trips/'+trip.id+'/day-plans/'+selected;
   const load=async()=>{
     setBusy(true);setError('');setNotice('');
@@ -34,7 +59,7 @@ export default function DayPlanner({ request = apiCall, trip }) {
       setStops(p.stops.map(x=>({...x,opens:x.opens==null?'09:00':clock(x.opens),closes:x.closes==null?'17:00':clock(x.closes),last_admission:x.last_admission==null?'':clock(x.last_admission),source:x.source||'',checked_on:x.checked_on||''})));
       setLegs(p.legs.map(x=>({...x,id:crypto.randomUUID()})));
       setMeal(p.meal?{enabled:true,location:p.meal.location,start:clock(p.meal.start),end:clock(p.meal.end)}:baseMeal);
-      setCompleted(data.saved.completed);setSnapshot(p);setResult(data.result);setNotice('Saved plan loaded.');
+      setCoords({});setMatrixNotice('');setCompleted(data.saved.completed);setSnapshot(p);setResult(data.result);setNotice('Saved plan loaded.');
     }catch{setError('Could not load the saved day. Your previous edits are unchanged.');}
     finally{setBusy(false);}
   };
@@ -47,26 +72,26 @@ export default function DayPlanner({ request = apiCall, trip }) {
     finally{setBusy(false);}
   };
   const submit=async e=>{
-    e.preventDefault();setError('');setNotice('');setResult(null);setSnapshot(null);setCompleted([]);setBusy(true);
+    e.preventDefault();setError('');setNotice('');setResult(null);setSnapshot(null);setBusy(true);
     try {
       const {hub,...rest}=day;
       const payload={
         hub:'hub',start:minutes(rest.start),end:minutes(rest.end),return_buffer:Number(rest.return_buffer),
         stops:stops.map(({id,name,duration,availability,opens,closes,source,last_admission,checked_on})=>({id,name,duration:Number(duration),availability,...(availability==='confirmed'?{opens:minutes(opens),closes:minutes(closes),last_admission:last_admission?minutes(last_admission):null}:{}),...(availability!=='unknown'?{source,checked_on:checked_on||null}:{})})),
         ...(trip?{plan_date:selected,timezone:day.timezone,hub_name:hub}:{}),
-        legs:legs.map(({start,end,minutes,source,checked_on})=>({start,end,minutes:Number(minutes),source,checked_on:checked_on||null})),
+        legs:legs.map(({start,end,minutes,source,checked_on,matrix_evidence})=>({start,end,minutes:Number(minutes),source,checked_on:checked_on||null,matrix_evidence:matrix_evidence||null})),
         meal:meal.enabled?{location:meal.location,start:minutes(meal.start),end:minutes(meal.end)}:null
       };
       const data=await request(trip?'/planner/dated-day':'/planner/day',{method:'POST',body:JSON.stringify(payload)});
       if(typeof data.feasible!=='boolean'||!Array.isArray(data.timeline))throw Error('Invalid result');
-      setResult(data);setSnapshot(payload);
+      setResult(data);setSnapshot(payload);if(data.feasible)setCompleted(c=>c.filter(id=>data.timeline.some(t=>t.kind==="stop"&&t.id===id)));
     } catch (e) { setError(e.status===422?'Review date, timezone, evidence dates, hours, route legs and return buffer.':'Schedule check failed. No changes were saved.');}
     finally {setBusy(false);}
   };
   const copy=async()=>{
     if(!result?.feasible)return;
     const lines=result.timeline.map(s=>clock(s.start)+'–'+clock(s.end)+' · '+s.name);
-    lines.push('Return to '+day.hub+' at '+clock(result.return_at),'Return buffer: '+result.return_buffer+' min','Based on manually supplied data; verify sources before travel.');
+    lines.push('Return to '+day.hub+' at '+clock(result.return_at),'Return buffer: '+result.return_buffer+' min','Based on supplied hours and route estimates; verify sources before travel.');
     try {await navigator.clipboard.writeText(lines.join('\n'));}catch{setError('Copy unavailable in this browser.');}
   };
   return <section className="glass p-4 sm:p-6 rounded-2xl space-y-6">
@@ -92,10 +117,20 @@ export default function DayPlanner({ request = apiCall, trip }) {
         <button type="button" disabled={stops.length>=7} onClick={addStop} className="border border-brand-200 text-brand-700 rounded-lg p-2 font-bold disabled:opacity-50">+ Add stop ({stops.length}/7)</button>
       </fieldset>
       <fieldset disabled={busy} className="space-y-3 border-t pt-4">
-        <legend className="font-bold">3. Confirmed travel legs</legend><p className="text-xs text-gray-500">Enter directional journey times, including start and return legs. Reverse journeys are separate; missing legs stay unknown.</p>
+        <legend className="font-bold">3. Confirmed travel legs</legend>
+        {trip&&<details className="border border-brand-200 bg-brand-50/30 rounded-xl p-3 space-y-3"><summary className="font-semibold text-brand-700 cursor-pointer">Import route estimates (optional)</summary>
+          <p className="text-xs text-gray-600">Enter checked coordinates for the hub and one or two confirmed stops. Only an explicit import sends coordinates to Geoapify. No hours or prices are inferred. Base credit estimate: {matrixLocations.length<=3?matrixLocations.length**2:'unavailable'}; provider surcharges may apply.</p>
+          {matrixLocations.length<2||matrixLocations.length>3?<p className="text-sm">Import is limited to one or two confirmed stops. Manual legs remain available.</p>:<>
+          {matrixLocations.map(x=><div key={x.id} className="space-y-1"><p className="text-sm font-semibold">{x.name}</p><div className="grid grid-cols-2 gap-2">{['lat','lng'].map((k,i)=><Field key={k} label={x.name+' '+(i?'longitude':'latitude')}><input type="number" step="any" value={coords[x.id]?.[k]??''} onChange={e=>setCoords(c=>({...c,[x.id]:{...c[x.id],[k]:e.target.value}}))} className={fieldClass}/></Field>)}</div></div>)}
+          <Field label="Import travel mode"><select value={matrixMode} onChange={e=>setMatrixMode(e.target.value)} className={fieldClass}><option value="drive">Drive</option><option value="walk">Walk</option><option value="bicycle">Bicycle</option></select></Field>
+          <Field label="Extra minutes per journey"><input type="number" value={matrixBuffer} onChange={e=>setMatrixBuffer(e.target.value)} className={fieldClass}/></Field>
+          <button type="button" onClick={importMatrix} className="bg-brand-600 text-white rounded-lg p-2 font-semibold">Import route estimates</button></>}
+          {matrixNotice&&<p role="status" className="text-sm text-gray-700">{matrixNotice}</p>}
+          <p className="text-xs text-gray-500">Estimates, not live traffic. Existing legs are never overwritten. Imported data: <a className="underline" href="https://www.geoapify.com/" target="_blank" rel="noreferrer">Geoapify</a> / <a className="underline" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap contributors</a>.</p>
+        </details>}<p className="text-xs text-gray-500">Enter directional journey times, including start and return legs. Reverse journeys are separate; missing legs stay unknown.</p>
         {legs.map((l,i)=><div key={l.id} className="border rounded-xl p-3 space-y-3">
           <div className="flex justify-between"><b>Leg {i+1}</b><button type="button" onClick={()=>invalidate(()=>setLegs(v=>v.filter(x=>x.id!==l.id)))} className="text-red-600 text-sm">Remove</button></div>
-          <div className="grid grid-cols-2 gap-3"><Field label="From"><select aria-label="From" required value={l.start} onChange={e=>changeLeg(l.id,'start',e.target.value)} className={fieldClass}>{locationOptions}</select></Field><Field label="To"><select aria-label="To" required value={l.end} onChange={e=>changeLeg(l.id,'end',e.target.value)} className={fieldClass}>{locationOptions}</select></Field></div>
+          {l.matrix_evidence&&<div className="text-xs rounded-lg bg-brand-50 p-2"><b>Imported estimate</b> · {(l.matrix_evidence.distance_m/1000).toFixed(2)} km · {Math.ceil(l.matrix_evidence.duration_seconds/60)} min + {l.matrix_evidence.buffer_minutes} min buffer · {l.matrix_evidence.mode}<p className="break-words">{l.matrix_evidence.retrieved_at}</p><p>Editing converts this leg to manual evidence.</p></div>}<div className="grid grid-cols-2 gap-3"><Field label="From"><select aria-label="From" required value={l.start} onChange={e=>changeLeg(l.id,'start',e.target.value)} className={fieldClass}>{locationOptions}</select></Field><Field label="To"><select aria-label="To" required value={l.end} onChange={e=>changeLeg(l.id,'end',e.target.value)} className={fieldClass}>{locationOptions}</select></Field></div>
           <Field label="Travel minutes including buffer"><input required type="number" min="1" max="1440" value={l.minutes} onChange={e=>changeLeg(l.id,'minutes',e.target.value)} className={fieldClass}/></Field><Field label="Route source"><input required maxLength={300} placeholder="Route estimate source and date" value={l.source} onChange={e=>changeLeg(l.id,'source',e.target.value)} className={fieldClass}/></Field>{trip&&<Field label="Route checked on"><input required type="date" value={l.checked_on} onChange={e=>changeLeg(l.id,'checked_on',e.target.value)} className={fieldClass}/></Field>}
         </div>)}
         <button type="button" disabled={!stops.length||legs.length>=56} onClick={addLeg} className="border border-brand-200 text-brand-700 rounded-lg p-2 font-bold disabled:opacity-50">+ Add journey</button>
@@ -110,7 +145,7 @@ export default function DayPlanner({ request = apiCall, trip }) {
     {error&&<p role="alert" className="rounded-xl bg-red-50 text-red-800 p-3 text-sm">{error}</p>}
     {result&&<div className="rounded-2xl border bg-white p-4 space-y-4" aria-live="polite">
       <h3 className={'font-bold text-lg '+(result.feasible?'text-green-700':'text-red-700')}>{result.feasible?'Feasible with supplied data':'No feasible schedule'}</h3>
-      {result.feasible&&<><p className="text-sm text-gray-600">{trip&&<span className="block font-medium">{selected} · {day.timezone}</span>}Return to {day.hub}: <b>{clock(result.return_at)}</b> · Reserve {result.return_buffer} min</p><ol className="space-y-2">{result.timeline.map((s,i)=><li key={i} className="border-l-4 border-brand-400 pl-3 py-2"><p className="text-sm font-bold text-brand-700">{clock(s.start)}–{clock(s.end)}</p><p className="font-semibold">{s.name}</p><p className="text-xs text-gray-500">{s.travel_minutes} min travel beforehand</p>{trip&&s.kind==='stop'&&<label className="flex items-center gap-2 mt-2 text-sm"><input type="checkbox" disabled={busy} checked={completed.includes(s.id)} onChange={e=>{setNotice('');setCompleted(c=>e.target.checked?[...c,s.id]:c.filter(id=>id!==s.id));}}/> Completed {s.name}</label>}</li>)}</ol><button onClick={copy} type="button" className="text-brand-700 underline text-sm font-semibold">Copy schedule</button></>}
+      {result.feasible&&<><p className="text-sm text-gray-600">{trip&&<span className="block font-medium">{selected} · {day.timezone}</span>}Return to {day.hub}: <b>{clock(result.return_at)}</b> · Reserve {result.return_buffer} min</p><ol className="space-y-2">{result.timeline.map((s,i)=><li key={i} className="border-l-4 border-brand-400 pl-3 py-2"><p className="text-sm font-bold text-brand-700">{clock(s.start)}–{clock(s.end)}</p><p className="font-semibold">{s.name}</p><p className="text-xs text-gray-500">{s.travel_minutes} min travel beforehand{s.travel_source&&<> · {s.travel_source}</>}</p>{trip&&s.kind==='stop'&&<label className="flex items-center gap-2 mt-2 text-sm"><input type="checkbox" disabled={busy} checked={completed.includes(s.id)} onChange={e=>{setNotice('');setCompleted(c=>e.target.checked?[...c,s.id]:c.filter(id=>id!==s.id));}}/> Completed {s.name}</label>}</li>)}</ol><button onClick={copy} type="button" className="text-brand-700 underline text-sm font-semibold">Copy schedule</button></>}
       {result.excluded?.length>0&&<div><h4 className="font-bold">Not included</h4>{result.excluded.map(x=><div key={x.id} className="mt-2 text-sm"><b>{x.name}</b><p className="text-gray-600">{x.reason}</p></div>)}</div>}
       {result.warnings?.map(w=><p key={w} className="text-xs text-amber-800">{w}</p>)}
       {trip&&result.feasible&&result.timeline.some(s=>s.kind==='stop')&&<button type="button" disabled={busy||!snapshot} onClick={save} className="w-full bg-brand-600 text-white rounded-xl p-3 font-bold">Save day &amp; progress</button>}

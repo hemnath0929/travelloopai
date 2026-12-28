@@ -83,3 +83,15 @@ def test_date_evidence_and_progress():
     with pytest.raises(ValidationError): SavedDayPlan(plan=p,completed=["a","a"])
     p["stops"][0]["checked_on"]=None
     with pytest.raises(ValidationError): DatedDayPlan(**p)
+
+def test_matrix_leg_saved_and_rounded_buffer_matches():
+    p=dated()
+    leg=p["legs"][0]
+    leg.update(source="Geoapify route matrix estimate",minutes=20,matrix_evidence={
+        "provider":"Geoapify","mode":"walk","retrieved_at":"2026-01-01T12:00:00Z","duration_seconds":901,
+        "distance_m":2000,"buffer_minutes":4,"from_point":{"lat":10,"lng":20},"to_point":{"lat":10.01,"lng":20.01}})
+    plan=DatedDayPlan(**p)
+    assert plan.legs[0].matrix_evidence.duration_seconds==901
+    assert plan_day(plan)["timeline"][0]["travel_source"]=="Geoapify route matrix estimate"
+    leg["minutes"]=19
+    with pytest.raises(ValidationError):DatedDayPlan(**p)
