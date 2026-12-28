@@ -19,7 +19,11 @@ export default function SmartMap({city,request=apiCall}) {
   useEffect(()=>()=>{if(watch.current!==null)navigator.geolocation.clearWatch(watch.current);pending.current?.abort();},[]);
   useEffect(()=>{
     if(!result||!mapEl.current)return;
-    const map=L.map(mapEl.current,{scrollWheelZoom:false}).setView([result.location.lat,result.location.lng],12);
+    // Leaflet's asynchronous zoom transition can outlive a removed map
+    // during a fast re-search or navigation. Keep zooms synchronous.
+    const map=L.map(mapEl.current,{scrollWheelZoom:false,zoomAnimation:false}).setView([result.location.lat,result.location.lng],12);
+    const places=result.places.filter(validPoint);
+    if(places.length)map.fitBounds(places.map(p=>[p.lat,p.lng]),{padding:[24,24],maxZoom:15,animate:false});
     mapRef.current=map;markerLayer.current=L.layerGroup().addTo(map);routeLayer.current=L.layerGroup().addTo(map);gpsLayer.current=L.layerGroup().addTo(map);
     if(tileKey){const tiles=L.tileLayer('https://maps.geoapify.com/v1/tile/osm-bright/{z}/{x}/{y}.png?apiKey='+encodeURIComponent(tileKey),{maxZoom:20,attribution});tiles.on('tileerror',()=>setTileError(true));tiles.addTo(map);}
     else map.attributionControl.addAttribution(attribution);
@@ -33,7 +37,6 @@ export default function SmartMap({city,request=apiCall}) {
       const marker=L.circleMarker([p.lat,p.lng],{radius:8,color:selected.includes(p.id)?'#047857':'#2563eb',fillOpacity:.8}).addTo(layer);
       const popup=document.createElement('span');popup.textContent=p.name;marker.bindPopup(popup);
     });
-    if(places.length)map.fitBounds(places.map(p=>[p.lat,p.lng]),{padding:[24,24],maxZoom:15});
   },[result,selected]);
   useEffect(()=>{
     const layer=routeLayer.current;if(!layer)return;layer.clearLayers();if(route?.geometry)L.geoJSON(route.geometry,{style:{color:'#0d9488',weight:5}}).addTo(layer);

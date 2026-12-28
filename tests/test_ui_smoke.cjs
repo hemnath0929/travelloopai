@@ -7,7 +7,7 @@ const assert=require('node:assert/strict');
 (async()=>{
  const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||chromium.executablePath(),headless:true,args:['--no-sandbox']});
  const page=await browser.newPage({viewport:{width:412,height:915},deviceScaleFactor:1,isMobile:true,hasTouch:true});
- const errors=[];page.on('pageerror',e=>errors.push(e.message));
+ const errors=[];page.on('pageerror',e=>errors.push(e.stack||e.message));
  const rows=[]; const savedDays=new Map(); let failPlaces=false; let matrixCalls=0;
  await page.route('**/*',route=>{const u=new URL(route.request().url());return ['127.0.0.1','localhost'].includes(u.hostname)?route.continue():route.abort();});
  await page.route('**/qa-api/**',async route=>{
@@ -156,10 +156,21 @@ const assert=require('node:assert/strict');
  await page.getByText('2.4 km · 9 min estimated',{exact:true}).waitFor();
  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),'map has horizontal overflow');
  if(process.env.QA_SCREENSHOT_DIR)await page.screenshot({path:process.env.QA_SCREENSHOT_DIR+'/TravelLoop-map-QA.png',fullPage:true});
+ // A new search can remove a map while the previous zoom would still
+ // be in flight. Exercise successful replacement and failed re-search.
+ for(let i=0;i<3;i++){
+   await page.locator('.leaflet-control-zoom-in').click();
+   await page.getByRole('button',{name:'Find places'}).click();
+   await page.getByText('Fixture Town, Test Country',{exact:true}).waitFor();
+ }
+ await page.locator('.leaflet-control-zoom-out').click();
  failPlaces=true;
  await page.getByRole('button',{name:'Find places'}).click();
  await page.getByRole('alert').waitFor();
  assert(await page.getByText('Hours and price: unconfirmed').count()===0,'stale map markers cleared');
+ // Leaflet's prior zoom-transition fallback timer was 250 ms.
+ await page.waitForTimeout(350);
+ assert.deepEqual(errors,[],'map lifecycle emitted page errors');
  await page.goto('http://127.0.0.1:5173/trip/123');
  await page.waitForURL('http://127.0.0.1:5173/');
  await page.getByRole('button',{name:/sign in|log in|login/i}).or(page.getByText(/sign in|log in|login/i)).first().waitFor({state:'visible'});
