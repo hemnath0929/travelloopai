@@ -8,7 +8,7 @@ const assert=require('node:assert/strict');
  const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||chromium.executablePath(),headless:true,args:['--no-sandbox']});
  const page=await browser.newPage({viewport:{width:412,height:915},deviceScaleFactor:1,isMobile:true,hasTouch:true});
  const errors=[];page.on('pageerror',e=>errors.push(e.message));
- const rows=[]; let failPlaces=false;
+ const rows=[]; const savedDays=new Map(); let failPlaces=false;
  await page.route('**/*',route=>{const u=new URL(route.request().url());return ['127.0.0.1','localhost'].includes(u.hostname)?route.continue():route.abort();});
  await page.route('**/qa-api/**',async route=>{
    const req=route.request(),path=new URL(req.url()).pathname;
@@ -20,8 +20,16 @@ const assert=require('node:assert/strict');
      const body=req.postDataJSON();assert.equal(body.points.length,2);assert.equal(body.mode,'walk');
      return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({distance_m:2400,duration_seconds:540,geometry:{type:'LineString',coordinates:[[20.01,10.01],[20.02,10.02]]}})});
    }
-   if(path.endsWith('/planner/day')){
-      const output=execFileSync(process.env.PYTHON||'python',['-c','import json,sys; from backend.planner import DayPlan,plan_day; print(json.dumps(plan_day(DayPlan.model_validate_json(sys.stdin.read()))))'],{input:req.postData(),encoding:'utf8'});
+   if(path.includes('/day-plans/')){
+      if(req.method()==='PUT'){
+        const body=req.postDataJSON();
+        const output=execFileSync(process.env.PYTHON||'python',['-c','import json,sys; from backend.planner import SavedDayPlan,plan_day; p=SavedDayPlan.model_validate_json(sys.stdin.read()); print(json.dumps({"saved":p.model_dump(mode="json"),"result":plan_day(p.plan)}))'],{input:req.postData(),encoding:'utf8'});
+        savedDays.set(path,JSON.parse(output));
+      }
+      return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(savedDays.get(path)||{saved:null})});
+   }
+   if(path.endsWith('/planner/dated-day')){
+      const output=execFileSync(process.env.PYTHON||'python',['-c','import json,sys; from backend.planner import DatedDayPlan,plan_day; print(json.dumps(plan_day(DatedDayPlan.model_validate_json(sys.stdin.read()))))'],{input:req.postData(),encoding:'utf8'});
       return route.fulfill({status:200,contentType:'application/json',body:output});
    }
    if(req.method()==='POST'){const body=req.postDataJSON();if(!rows.some(x=>x.client_id===body.client_id))rows.push({...body,id:rows.length+1});}
@@ -29,6 +37,7 @@ const assert=require('node:assert/strict');
    return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(req.method()==='GET'?rows:{status:'success'})});
  });
  await page.goto('http://127.0.0.1:5173/qa/preview.html');
+ await page.getByLabel('Destination timezone (IANA)').fill('Asia/Kolkata');
  await page.getByLabel('Start and return location').fill('Example hub');
  await page.getByLabel('Return by').fill('12:30');
  await page.getByLabel('Return buffer (minutes)').fill('0');
@@ -37,6 +46,8 @@ const assert=require('node:assert/strict');
  await page.getByLabel('Opening status').selectOption('confirmed');
  await page.getByLabel('Closes').fill('11:00');
  await page.getByLabel('Hours source').fill('Fictional QA catalog');
+ await page.getByLabel('Hours checked on').fill('2026-01-01');
+ await page.getByLabel('Last admission (if known)').fill('10:30');
  await page.getByRole('button',{name:'+ Add stop'}).click();
  await page.getByLabel('Place name').nth(1).fill('Garden');
  await page.getByLabel('Visit duration (minutes)').nth(1).fill('60');
@@ -44,9 +55,12 @@ const assert=require('node:assert/strict');
  await page.getByLabel('Opens').nth(1).fill('10:30');
  await page.getByLabel('Closes').nth(1).fill('12:30');
  await page.getByLabel('Hours source').nth(1).fill('Fictional QA catalog');
+ await page.getByLabel('Hours checked on').nth(1).fill('2026-01-01');
  await page.getByRole('button',{name:'+ Add stop'}).click();
  await page.getByLabel('Place name').nth(2).fill('Museum');
  await page.getByLabel('Opening status').nth(2).selectOption('closed');
+ await page.getByLabel('Hours source').nth(2).fill('Fictional closure notice');
+ await page.getByLabel('Hours checked on').nth(2).fill('2026-01-01');
  await page.getByRole('button',{name:'+ Add stop'}).click();
  await page.getByLabel('Place name').nth(3).fill('Viewpoint');
  for(const [i,from,to,min] of [[0,'Example hub','Gallery',20],[1,'Gallery','Garden',25],[2,'Garden','Example hub',20]]) {
@@ -55,6 +69,7 @@ const assert=require('node:assert/strict');
    await page.getByLabel('To',{exact:true}).nth(i).selectOption({label:to});
    await page.getByLabel('Travel minutes including buffer').nth(i).fill(String(min));
    await page.getByLabel('Route source').nth(i).fill('Fictional QA route table');
+   await page.getByLabel('Route checked on').nth(i).fill('2026-01-01');
  }
  await page.getByLabel('Reserve a fixed meal break').check();
  await page.getByLabel('Meal location').selectOption({label:'Garden'});
@@ -63,6 +78,16 @@ const assert=require('node:assert/strict');
  await page.getByRole('button',{name:'Check day schedule'}).click();
  await page.getByRole('heading',{name:'Feasible with supplied data'}).waitFor();
  for(const value of ['09:20–10:05','10:30–11:30','11:30–12:00','12:20','Closed on selected date','Opening hours not confirmed']) assert(await page.getByText(value,{exact:false}).count(),value);
+ await page.getByLabel('Completed Gallery').check();
+ await page.getByRole('button',{name:'Save day & progress'}).click();
+ await page.getByText('Day plan and progress saved.').waitFor();
+ await page.getByLabel('Trip date').fill('2027-01-02');
+ await page.getByRole('button',{name:'Load saved day'}).click();
+ await page.getByText('No saved plan for this date.').waitFor();
+ await page.getByLabel('Trip date').fill('2027-01-01');
+ await page.getByRole('button',{name:'Load saved day'}).click();
+ await page.getByText('Saved plan loaded.').waitFor();
+ assert(await page.getByLabel('Completed Gallery').isChecked());
  await page.getByRole('heading',{name:'Feasible with supplied data'}).scrollIntoViewIfNeeded();
  if(process.env.QA_SCREENSHOT_DIR)await page.locator('div[aria-live="polite"]').screenshot({path:process.env.QA_SCREENSHOT_DIR+'/TravelLoop-planner-QA.png'});
  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),'planner has horizontal overflow');
@@ -98,8 +123,8 @@ const assert=require('node:assert/strict');
  assert(await page.getByText('Hours and price: unconfirmed').count()===0,'stale map markers cleared');
  await page.goto('http://127.0.0.1:5173/trip/123');
  await page.waitForURL('http://127.0.0.1:5173/');
- assert(await page.getByRole('button',{name:/sign in|log in|login/i}).count()>0 || await page.getByText(/sign in|log in|login/i).count()>0);
+ await page.getByRole('button',{name:/sign in|log in|login/i}).or(page.getByText(/sign in|log in|login/i)).first().waitFor({state:'visible'});
  assert.deepEqual(errors,[]);
  await browser.close();
- console.log('Mobile UI: planner, return-buffer rejection, actual expense and currency isolation, provider map route and unavailable-state fixtures passed; no overflow or page errors.');
+ console.log('Mobile UI: date-specific planner, saved progress and load isolation, return-buffer rejection, actual expense and currency isolation, provider map route and unavailable-state fixtures passed; no overflow or page errors.');
 })().catch(e=>{console.error(e);process.exit(1);});

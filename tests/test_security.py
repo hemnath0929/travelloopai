@@ -229,3 +229,44 @@ def test_authenticated_route_returns_provider_time(monkeypatch):
     monkeypatch.setattr(main.Geoapify,"configured",classmethod(lambda cls:Geoapify("fixture-key",httpx.MockTransport(lambda req:httpx.Response(200,json=route)))))
     response=client.post("/route",json={"points":[{"lat":10,"lng":20},{"lat":11,"lng":21}],"mode":"walk"})
     assert response.status_code==200 and response.json()["duration_seconds"]==540
+
+def saved_fixture():
+    return {"plan":{"plan_date":"2027-01-01","timezone":"Asia/Kolkata","hub_name":"Station","hub":"hub","start":540,"end":750,
+      "stops":[{"id":"a","name":"Gallery","duration":45,"availability":"confirmed","opens":540,"closes":660,"source":"Fixture","checked_on":"2026-01-01","last_admission":630}],
+      "legs":[{"start":a,"end":b,"minutes":20,"source":"Fixture","checked_on":"2026-01-01"} for a,b in [("hub","a"),("a","hub")]]},"completed":["a"]}
+
+def test_day_plan_auth_and_owner():
+    endpoint="/trips/8/day-plans/2027-01-01"
+    assert client.get(endpoint).status_code==401
+    assert client.put(endpoint,json=saved_fixture()).status_code==401
+    db,q=context()
+    assert client.get(endpoint).status_code==404
+    assert client.put(endpoint,json=saved_fixture()).status_code==404
+    assert all(c.args==("trips",) for c in db.table.call_args_list)
+    q.upsert.assert_not_called()
+
+def test_day_plan_date_bound_and_match():
+    db,q=context([sample])
+    assert client.put("/trips/8/day-plans/2027-01-03",json=saved_fixture()).status_code==422
+    assert client.put("/trips/8/day-plans/2027-01-02",json=saved_fixture()).status_code==422
+    q.upsert.assert_not_called()
+
+def test_save_day_computes_result_and_persists_progress():
+    db,q=context([sample])
+    body=saved_fixture()
+    body["result"]={"return_at":0}
+    response=client.put("/trips/8/day-plans/2027-01-01",json=body)
+    assert response.status_code==200
+    assert response.json()["result"]["return_at"]==625
+    stored=q.upsert.call_args.args[0]
+    assert stored["completed"]==["a"] and stored["trip_id"]==8
+    assert "result" not in stored
+    assert q.upsert.call_args.kwargs["on_conflict"]=="trip_id,plan_date"
+
+def test_load_day_recalculates():
+    db,q=context()
+    q.execute.side_effect=[SimpleNamespace(data=[sample]),SimpleNamespace(data=[saved_fixture()])]
+    result=client.get("/trips/8/day-plans/2027-01-01")
+    assert result.status_code==200
+    assert result.json()["result"]["return_at"]==625
+    assert result.json()["saved"]["completed"]==["a"]

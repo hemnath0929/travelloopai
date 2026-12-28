@@ -49,3 +49,37 @@ def test_closed_stops_not_scheduled():
 
 def test_no_stops_returns_to_hub():
     assert plan_day(DayPlan(start=540,end=750,hub="hub",stops=[],legs=[]))["return_at"]==540
+
+from backend.planner import DatedDayPlan, SavedDayPlan
+
+def dated():
+    p=deepcopy(FIXTURE)
+    p.update(plan_date="2027-01-01", timezone="Asia/Kolkata", hub_name="Example hub")
+    for stop in p["stops"]:
+        if stop["availability"] != "unknown":
+            stop.update(source="Fixture hours for selected date", checked_on="2026-01-01")
+    for leg in p["legs"]:
+        leg["checked_on"]="2026-01-01"
+    return p
+
+def test_last_admission_separate_from_closing():
+    p=dated()
+    p.update(start=1020, end=1200, meal=None)
+    p["stops"]=[dict(id="m",name="Museum",duration=45,availability="confirmed",opens=540,closes=1110,last_admission=1020,source="Fixture",checked_on="2026-01-01")]
+    p["legs"]=[dict(start=a,end=b,minutes=20,source="Fixture",checked_on="2026-01-01") for a,b in [("hub","m"),("m","hub")]]
+    assert not plan_day(DatedDayPlan(**p))["timeline"]
+    p["start"]=970
+    assert plan_day(DatedDayPlan(**p))["timeline"][0]["start"]==990
+
+@pytest.mark.parametrize("field,value",[("timezone","Not/AZone"),("timezone",""),("plan_date","2025-01-01")])
+def test_dated_constraints(field,value):
+    with pytest.raises(ValidationError): DatedDayPlan(**{**dated(),field:value})
+
+def test_date_evidence_and_progress():
+    p=dated()
+    assert "c" not in [x["id"] for x in plan_day(DatedDayPlan(**p))["timeline"]]
+    assert SavedDayPlan(plan=p,completed=["a"]).completed==["a"]
+    with pytest.raises(ValidationError): SavedDayPlan(plan=p,completed=["c"])
+    with pytest.raises(ValidationError): SavedDayPlan(plan=p,completed=["a","a"])
+    p["stops"][0]["checked_on"]=None
+    with pytest.raises(ValidationError): DatedDayPlan(**p)

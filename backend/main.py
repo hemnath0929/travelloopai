@@ -5,10 +5,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, model_validator
 from typing import List, Optional
 if __package__:
-    from .planner import DayPlan, plan_day
+    from .planner import DayPlan, DatedDayPlan, SavedDayPlan, plan_day
     from .geo_provider import Geoapify, ProviderError, RouteRequest, Category
 else:
-    from planner import DayPlan, plan_day
+    from planner import DayPlan, DatedDayPlan, SavedDayPlan, plan_day
     from geo_provider import Geoapify, ProviderError, RouteRequest, Category
 from datetime import date
 from decimal import Decimal
@@ -328,6 +328,52 @@ def remove_actual_expense(trip_id: int, expense_id: int, ctx: UserContext = Depe
 @app.post("/planner/day", dependencies=[Depends(require_user)])
 def evaluate_day(data: DayPlan):
     """Check a candidate schedule against supplied hours and travel evidence."""
+    return plan_day(data)
+
+
+def checked_plan_date(ctx: UserContext, trip_id: int, selected: date):
+    trip = own_trip(ctx, trip_id)
+    if not date.fromisoformat(str(trip["start_date"])) <= selected <= date.fromisoformat(str(trip["end_date"])):
+        raise HTTPException(422, "Select a date within the trip")
+
+
+@app.get("/trips/{trip_id}/day-plans/{selected}")
+def load_day_plan(trip_id: int, selected: date, ctx: UserContext = Depends(require_user)):
+    try:
+        checked_plan_date(ctx, trip_id, selected)
+        rows = ctx.db.table("day_plans").select("plan,completed").eq("trip_id", trip_id).eq("plan_date", str(selected)).execute().data
+        if not rows:
+            return {"saved": None}
+        parsed = SavedDayPlan.model_validate(rows[0])
+        if parsed.plan.plan_date != selected:
+            raise ValueError("Mismatch in saved date")
+        return {"saved": parsed.model_dump(mode="json"), "result": plan_day(parsed.plan)}
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(503, "Saved day could not be loaded")
+
+
+@app.put("/trips/{trip_id}/day-plans/{selected}")
+def save_day_plan(trip_id: int, selected: date, data: SavedDayPlan, ctx: UserContext = Depends(require_user)):
+    try:
+        checked_plan_date(ctx, trip_id, selected)
+        if selected != data.plan.plan_date:
+            raise HTTPException(422, "Plan date must match the selected date")
+        result = plan_day(data.plan)
+        if not result["feasible"] or not any(s["kind"] == "stop" for s in result["timeline"]):
+            raise HTTPException(422, "Save a feasible schedule with at least one stop")
+        payload = {"trip_id":trip_id, "plan_date":str(selected), **data.model_dump(mode="json")}
+        ctx.db.table("day_plans").upsert(payload, on_conflict="trip_id,plan_date").execute()
+        return {"saved": data.model_dump(mode="json"), "result": result}
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(503, "Day plan could not be saved")
+
+
+@app.post("/planner/dated-day", dependencies=[Depends(require_user)])
+def evaluate_dated_day(data: DatedDayPlan):
     return plan_day(data)
 
 

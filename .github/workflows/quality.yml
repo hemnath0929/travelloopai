@@ -1,6 +1,8 @@
 # No deployment or production credentials; all functional tests use isolated fixtures.
 name: Quality gates
 on:
+  push:
+    branches: [development/production-readiness]
   workflow_dispatch:
   pull_request:
     branches: [main]

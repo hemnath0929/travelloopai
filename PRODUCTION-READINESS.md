@@ -17,6 +17,7 @@
 - Prevent text injection in map popups; stop GPS watcher; no fabricated pins.
 
 - Mobile-friendly manual day planner UI with source inputs, exclusion reasons, and copyable schedule; it does not automatically replace saved itinerary.
+- Date-specific planning within trip date bounds and IANA destination timezone, explicit checked dates for opening status and directional route estimates, optional last admission distinct from closing, saved per-day input and completed stop IDs (migration 004). Results recomputed by server, not trusted browser input. Existing itinerary stays separate. No automatic multi-day allocation, verified holiday calendar or DST duration handling.
 - Separate owner-scoped actual expense ledger (migration 003), duplicate-request protection, explicit trip currency and per-currency totals. No automatic conversion.
 
 - Configurable, bounded server-side geocoding, Places and Routing adapter; explicit city match, categories, provider-backed coordinates, route time/distance and geometry. No AI-generated positions or straight-line fallback. Opening hours and fees remain unknown.
@@ -25,10 +26,10 @@
 
 ## Remaining before public release
 1. **Staging/security**: separate Supabase project, backups, apply migrations 001, 002
-   and 003, test login and two-user isolation with real sessions. Confirm configured Gemini model and actual account access. Complete a distributed rate/quota limiter and structured monitoring without personal data.
+   003 and 004, test login and two-user isolation with real sessions. Confirm configured Gemini model and actual account access. Complete a distributed rate/quota limiter and structured monitoring without personal data.
 2. **Provider selection**: Geoapify documented support for Leaflet, places and routing is implemented; confirm a staging key, quota, terms, actual coverage and attribution. Opening-hours and price evidence are not automatically available. Use independent verified sources. Keep provenance and uncertainty; do not use public demo routing endpoints or reuse keys blindly.
-3. **Planner**: integrate providers into deterministic validator, departure and
-   return times, overnight stays, timezone-aware multi-day schedules, transit,
+3. **Planner**: direct provider route import, automatic multi-day allocation, departure and
+   return times, overnight stays, DST-aware travel duration, transit,
    meal/rest breaks, costs and re-planning. AI ranks known candidates rather
    than fabricating IDs. Test closed days, missing legs, route conflicts, tight
    budget, no feasible plans, and return buffer.

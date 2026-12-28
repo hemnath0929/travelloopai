@@ -5,7 +5,7 @@ A private travel-planning application with React, FastAPI and Supabase PostgreSQ
 ## Current release status
 
 **Review branch, not production.** This revision improves authentication, owner
-isolation, transaction safety, persisted trip inputs, separate actual expense ledger, and a deterministic
+isolation, transaction safety, persisted trip inputs, separate actual expense ledger, date-specific saved day plans with visit progress, and a deterministic
 itinerary feasibility engine. It deliberately does not invent map pins,
 travel times, bookings or prices when evidence is missing. AI suggestions are
 drafts, not confirmed itineraries. The place/route adapter is implemented and fixture-tested; live provider verification, multi-day automatic planning, sharing, scaling tests and staging remain release gates. See [Production readiness](PRODUCTION-READINESS.md).
@@ -38,6 +38,9 @@ Optional AI configuration: GEMINI_API_KEY and explicit GEMINI_MODEL. The maintai
 ### Place and route source
 The server adapter uses Geoapify Places, Geocoding and Routing APIs. Use an approved project key and set GEOAPIFY_ENABLED=true plus GEOAPIFY_API_KEY on the backend. The adapter is disabled by default. Use a separate origin-restricted browser key in VITE_GEOAPIFY_PUBLIC_TILE_KEY for raster basemap tiles. Do not reuse a server key in frontend variables. Geoapify and OpenStreetMap attribution is visible; check [provider terms and quota](https://www.geoapify.com/pricing/) before enabling. Without a configured key, no third-party location requests are made. A provider-listed location is not a verified booking, opening time or fee.
 
+### Date-specific planner
+Select an actual date within the trip, explicitly enter the destination IANA timezone and date-specific opening status, source, checked date, required travel legs and optional last admission. If last admission or holiday exceptions are unknown, verify before travel. Compare provider route estimates using the manual source/date fields; they are not guaranteed journey times. A separate saved plan per day records input and completed stop IDs; the server recomputes feasibility on save/load and does not replace the existing itinerary. Migration 004 adds the owner-scoped table. Saving a new plan for a date replaces that date's saved plan; load it first to preserve progress. Automatic multi-day allocation, overnight/DST handling and live provider evidence remain future release gates.
+
 ## Testing
 
 Use a disposable development environment.
@@ -63,8 +66,8 @@ CHROMIUM_PATH=/path/to/chromium node tests/test_ui_smoke.cjs
 ```
 
 The schedule is evaluated by the real Python engine with fictional inputs.
-Expense UI uses an in-memory API double; real owner boundaries and persistence
+Saved-day and expense UI use in-memory API doubles; real owner boundaries and persistence
 are covered separately by the FastAPI and embedded PostgreSQL tests. This is
 not a production Supabase or real-device sign-off.
 
-Run the complete offline gate after dependency setup with `RUN_BROWSER_TESTS=true bash scripts/check_release.sh`; install test Chromium with `cd tests && npx playwright install chromium` first. No secret or external service is required by the gate. The review-only GitHub Actions template is in docs/quality-workflow.yml; it runs the same checks but never deploys.
+Run the complete offline gate after dependency setup with `RUN_BROWSER_TESTS=true bash scripts/check_release.sh`; install test Chromium with `cd tests && npx playwright install chromium` first. No secret or external service is required by the gate. The review-only GitHub Actions workflow in .github/workflows/quality.yml runs the same fixture checks on review-branch pushes and pull requests, never deployment. Actual run status must be checked per commit.

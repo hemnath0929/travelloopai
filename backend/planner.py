@@ -6,6 +6,8 @@ whether an external source is truthful. Minutes refer to one local calendar day.
 from pydantic import BaseModel, Field, model_validator
 from typing import Literal
 from itertools import permutations
+from datetime import date
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
 class Stop(BaseModel):
@@ -16,6 +18,8 @@ class Stop(BaseModel):
     opens: int | None = Field(default=None, ge=0, le=1440)
     closes: int | None = Field(default=None, ge=0, le=1440)
     source: str | None = Field(default=None, max_length=300)
+    last_admission: int | None = Field(default=None, ge=0, le=1440)
+    checked_on: date | None = None
 
     @model_validator(mode="after")
     def validate_window(self):
@@ -24,6 +28,10 @@ class Stop(BaseModel):
             or not self.source or not self.source.strip()
         ):
             raise ValueError("Confirmed opening hours require a valid window and source")
+        if self.last_admission is not None and (
+            self.availability != "confirmed" or not self.opens <= self.last_admission <= self.closes
+        ):
+            raise ValueError("Last admission must fall within confirmed hours")
         return self
 
 
@@ -32,6 +40,7 @@ class Leg(BaseModel):
     end: str = Field(min_length=1, max_length=80)
     minutes: int = Field(gt=0, le=1440)
     source: str = Field(min_length=1, max_length=300)
+    checked_on: date | None = None
 
 
 class Break(BaseModel):
@@ -61,9 +70,47 @@ class DayPlan(BaseModel):
         if len(set(pairs)) != len(pairs) or any(a == b or a not in locations or b not in locations for a,b in pairs):
             raise ValueError("Legs must be unique, directed, and reference known locations")
         if self.meal and (self.meal.location not in locations or
-                          (self.meal.location != self.hub and not any(s.id == self.meal.location and s.availability == "confirmed" and s.opens <= self.meal.start < self.meal.end <= s.closes for s in self.stops)) or
+                          (self.meal.location != self.hub and not any(s.id == self.meal.location and s.availability == "confirmed" and s.opens <= self.meal.start < self.meal.end <= s.closes and (s.last_admission is None or self.meal.start <= s.last_admission) for s in self.stops)) or
                           not self.start <= self.meal.start < self.meal.end <= self.end):
             raise ValueError("Meal must be within the day at a known location")
+        return self
+
+
+class DatedDayPlan(DayPlan):
+    plan_date: date
+    timezone: str = Field(min_length=1, max_length=80)
+    hub_name: str = Field(min_length=1, max_length=80)
+
+    @model_validator(mode="after")
+    def validate_evidence(self):
+        try:
+            ZoneInfo(self.timezone)
+        except (ZoneInfoNotFoundError, ValueError):
+            raise ValueError("Use a valid IANA timezone")
+        if not self.hub_name.strip():
+            raise ValueError("Hub name required")
+        for stop in self.stops:
+            if stop.availability != "unknown" and (
+                not stop.source or not stop.source.strip() or not stop.checked_on
+                or stop.checked_on > min(date.today(), self.plan_date)
+            ):
+                raise ValueError("Checked opening status requires source and evidence date")
+        for leg in self.legs:
+            if not leg.source.strip() or not leg.checked_on or leg.checked_on > min(date.today(), self.plan_date):
+                raise ValueError("Travel leg requires source and evidence date")
+        return self
+
+
+class SavedDayPlan(BaseModel):
+    plan: DatedDayPlan
+    completed: list[str] = Field(default_factory=list, max_length=7)
+
+    @model_validator(mode="after")
+    def valid_progress(self):
+        result = plan_day(self.plan)
+        eligible = {s["id"] for s in result["timeline"] if s["kind"] == "stop"}
+        if len(set(self.completed)) != len(self.completed) or not set(self.completed) <= eligible:
+            raise ValueError("Mark only scheduled stops as completed")
         return self
 
 
@@ -91,7 +138,7 @@ def plan_day(p: DayPlan) -> dict:
                     arrival = t + leg
                     begin = max(arrival, stop.opens) if stop else p.meal.start
                     finish = begin + stop.duration if stop else p.meal.end
-                    if ((stop and finish > stop.closes) or
+                    if ((stop and (finish > stop.closes or (stop.last_admission is not None and begin > stop.last_admission))) or
                         (not stop and arrival > begin) or finish > p.end):
                         break
                     timeline.append({"kind":"stop" if stop else "meal", "id":item,
@@ -120,4 +167,6 @@ def plan_day(p: DayPlan) -> dict:
     return {"feasible":best is not None, "timeline":best[1] if best else [],
             "return_at":best[2] if best else None, "return_travel_minutes":best[3] if best else None,
             "return_buffer":p.return_buffer, "excluded":excluded,
-            "evidence":"Schedule feasibility from supplied data; verify source accuracy independently."}
+            "evidence":"Schedule feasibility from supplied data; verify source accuracy independently.",
+            "warnings": [f"{s.name}: last admission unknown; check before travel."
+                         for s in p.stops if s.id in selected and s.last_admission is None]}

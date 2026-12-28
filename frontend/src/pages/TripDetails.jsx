@@ -1,9 +1,9 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, lazy, Suspense } from 'react';
 import { useParams } from 'react-router-dom';
 import { apiCall } from '../services/api';
 import { MapPin, Calendar, DollarSign, List, Sparkles, Download, CloudSun, Wind, Train, Plane, Car, Bus, Bike, Info, AlertTriangle, CheckSquare, Plus, Navigation } from 'lucide-react';
 import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip, LineChart, Line, XAxis, YAxis, CartesianGrid } from 'recharts';
-import SmartMap from '../components/SmartMap';
+const SmartMap = lazy(() => import('../components/SmartMap'));
 import ActualExpenses from '../components/ActualExpenses';
 import DayPlanner from '../components/DayPlanner';
 
@@ -267,7 +267,7 @@ export default function TripDetails({ session }) {
       {/* Content */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
         <div className="lg:col-span-2">
-          {activeTab === 'day planner' && <DayPlanner />}
+          {activeTab === 'day planner' && <DayPlanner key={trip.id} trip={trip} />}
           {activeTab === 'actual expenses' && <ActualExpenses key={trip.id} trip={trip} />}
           {activeTab === 'itinerary' && (
             <div className="space-y-6">
@@ -431,7 +431,7 @@ export default function TripDetails({ session }) {
           )}
 
           {activeTab === 'map' && (
-             <SmartMap city={trip.cities} />
+             <Suspense fallback={<p>Loading map…</p>}><SmartMap city={trip.cities} /></Suspense>
           )}
 
           {activeTab === 'eco' && (
