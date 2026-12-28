@@ -377,26 +377,37 @@ def evaluate_dated_day(data: DatedDayPlan):
     return plan_day(data)
 
 
-def provider_call(fn):
+def provider_call(ctx: UserContext, kind: str, fn):
     try:
-        return fn(Geoapify.configured())
+        provider = Geoapify.configured()
+        # Reserve quota atomically before contacting an external provider.
+        # Missing migration or DB outage must not permit unlimited requests.
+        try:
+            allowed = ctx.db.rpc("consume_geoapify_quota", {"p_kind": kind}).execute().data
+        except Exception:
+            raise HTTPException(503, "Location service quota check unavailable") from None
+        if allowed is False:
+            raise HTTPException(429, "Location service request limit reached. Retry later.")
+        if allowed is not True:
+            raise HTTPException(503, "Location service quota check unavailable")
+        return fn(provider)
     except ProviderError as exc:
         raise HTTPException(exc.status, str(exc)) from None
 
 
-@app.get("/places", dependencies=[Depends(require_user)])
-def get_places(city: str = Query(min_length=2,max_length=200), category: Category = "sights"):
-    return provider_call(lambda provider: provider.places(city,category))
+@app.get("/places")
+def get_places(city: str = Query(min_length=2,max_length=200), category: Category = "sights", ctx: UserContext = Depends(require_user)):
+    return provider_call(ctx, "places", lambda provider: provider.places(city,category))
 
 
-@app.post("/route-matrix", dependencies=[Depends(require_user)])
-def get_route_matrix(request: MatrixRequest):
-    return provider_call(lambda provider: provider.matrix(request))
+@app.post("/route-matrix")
+def get_route_matrix(request: MatrixRequest, ctx: UserContext = Depends(require_user)):
+    return provider_call(ctx, "matrix", lambda provider: provider.matrix(request))
 
 
-@app.post("/route", dependencies=[Depends(require_user)])
-def generate_route(request: RouteRequest):
-    return provider_call(lambda provider: provider.route(request))
+@app.post("/route")
+def generate_route(request: RouteRequest, ctx: UserContext = Depends(require_user)):
+    return provider_call(ctx, "route", lambda provider: provider.route(request))
 
 
 @app.post("/ai/map-places", dependencies=[Depends(require_user)])

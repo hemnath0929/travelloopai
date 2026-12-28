@@ -20,7 +20,7 @@ record of a live deployment or migration.
   public/publishable keys. Leave unconfigured features visibly unavailable.
 
 ## 2. Isolated database and authentication
-- In the dedicated staging database, apply base schema then 001 through 004 in
+- In the dedicated staging database, apply base schema then 001 through 005 in
   order. Verify each migration completes; inspect expected tables/RLS policies.
   If the starting schema is not fresh, first inspect schema and take a verified
   backup; do not run a destructive reset. Do not change production data.
@@ -56,10 +56,7 @@ record of a live deployment or migration.
 ## 4. Operational and privacy gates
 - Record fixture CI result by SHA, real staged authentication results, matrix
   quota delta and real-device screenshot. Separate tests from production proof.
-- Configure distributed request/credit quotas across workers before public
-  release; process-local guards are not global caps. Set per-user and overall
-  budgets (including tiles/search/AI), alert on quota thresholds, and fail
-  closed rather than using invented routes. Measure actual latency and load,
+- Migration 005 adds a shared atomic reservation ceiling for map API calls and per-user limits. Verify the live RPC, boundary/concurrent requests, expected units against provider usage, and alert thresholds. Browser tile and AI budgets remain separate release gates. Fail closed. Measure actual latency and load,
   including planner worst-case inputs, API timeouts and mobile network errors.
 - Collect minimal structured counters: request status, timing, endpoint group,
   provider failure counts and budget usage. No keys, GPS coordinates, personal

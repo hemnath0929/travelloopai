@@ -72,8 +72,8 @@ def point(lon,lat):
         raise ValueError("Invalid provider coordinates")
     return {"lat":lat,"lng":lon}
 
-# A bounded process-level guard against bursts. Production additionally needs a
-# distributed request/quota limiter across all instances before public release.
+# A bounded process-level defense in depth. All API endpoints must also reserve
+# a shared database quota before calling this adapter.
 _lock = threading.Lock()
 _window = []
 _matrix_window = []

@@ -25,6 +25,7 @@ def isolated(monkeypatch):
 
 def context(rows=None):
     db = MagicMock()
+    db.rpc.return_value.execute.return_value = SimpleNamespace(data=True)
     query = db.table.return_value
     query.select.return_value = query
     query.eq.return_value = query
@@ -276,3 +277,22 @@ def test_route_matrix_requires_authenticated_configured_service():
     assert client.post("/route-matrix",json=body).status_code==401
     context()
     assert client.post("/route-matrix",json=body).status_code==503
+
+@pytest.mark.parametrize("allowed,status", [(False,429),(None,503),("true",503)])
+def test_geo_quota_fails_closed(monkeypatch, allowed, status):
+    db,_ = context()
+    db.rpc.return_value.execute.return_value = SimpleNamespace(data=allowed)
+    provider = MagicMock()
+    monkeypatch.setattr(main.Geoapify,"configured", lambda: provider)
+    assert client.get("/places?city=Fixture").status_code == status
+    db.rpc.assert_called_once_with("consume_geoapify_quota", {"p_kind":"places"})
+    provider.places.assert_not_called()
+
+def test_geo_quota_outage_never_calls_provider(monkeypatch):
+    db,_ = context()
+    db.rpc.return_value.execute.side_effect = RuntimeError("private error")
+    provider = MagicMock()
+    monkeypatch.setattr(main.Geoapify,"configured", lambda: provider)
+    response = client.get("/places?city=Fixture")
+    assert response.status_code == 503 and "private error" not in response.text
+    provider.places.assert_not_called()

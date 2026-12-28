@@ -67,6 +67,20 @@ const assert=require('node:assert/strict');
    if(req.method()==='DELETE'){const id=Number(path.split('/').pop());const i=rows.findIndex(x=>x.id===id);if(i>=0)rows.splice(i,1);}
    return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(req.method()==='GET'?rows:{status:'success'})});
  });
+ // Creating a trip must not send typed destinations to a weather provider.
+ const externalWeatherRequests=[];
+ page.on('request', req=>{if(/open-meteo\.com/.test(req.url()))externalWeatherRequests.push(req.url());});
+ await page.goto('http://127.0.0.1:5173/qa/preview.html?mode=create');
+ assert.equal(await page.locator('input[name="origin"]').inputValue(),'');
+ await page.getByLabel('Trip preferences').fill('3 days in Ooty, mostly parks');
+ await page.getByRole('button',{name:'Suggest destination'}).click();
+ assert.equal(await page.locator('input[name="cities"]').inputValue(),'Ooty');
+ assert.equal(await page.locator('input[name="start_date"]').inputValue(),'');
+ assert.equal(await page.locator('input[name="origin"]').inputValue(),'');
+ await page.locator('input[name="cities"]').fill('Udhagamandalam');
+ await page.waitForTimeout(1500);
+ assert.equal(externalWeatherRequests.length,0,'no automatic weather or geocoding requests');
+ assert.equal(await page.getByRole('button',{name:'Create trip'}).count(),1);
  await page.goto('http://127.0.0.1:5173/qa/preview.html');
  await page.getByLabel('Destination timezone (IANA)').fill('Asia/Kolkata');
  await page.getByLabel('Start and return location').fill('Example hub');
@@ -235,6 +249,7 @@ const assert=require('node:assert/strict');
  // Opening a blank trip never sends its data to AI automatically.
  await page.goto('http://127.0.0.1:5173/qa/preview.html?mode=trip');
  await page.getByRole('heading',{name:'Fictional blank trip'}).waitFor();
+ await page.getByText('More trip tools',{exact:true}).click();
  await page.getByRole('button',{name:'checklist',exact:true}).click();
  await page.getByText('Weather unavailable: service not configured.').waitFor();
  assert.equal(aiCalls,0);

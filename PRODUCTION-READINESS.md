@@ -29,7 +29,7 @@
 
 ## Remaining before public release
 1. **Staging/security**: separate Supabase project, backups, apply migrations 001, 002
-   003 and 004, test login and two-user isolation with real sessions. Confirm configured Gemini model and actual account access. Complete a distributed rate/quota limiter and structured monitoring without personal data.
+   003, 004 and 005, test login and two-user isolation with real sessions. Confirm configured Gemini model and actual account access. Migration 005 adds a shared map quota reservation limiter; verify live concurrency, limits, tile and AI budgets, and structured monitoring without personal data.
 2. **Provider selection**: Geoapify documented support for Leaflet, places and routing is implemented; confirm a staging key, quota, terms, actual coverage and attribution. Opening-hours and price evidence are not automatically available. Use independent verified sources. Keep provenance and uncertainty; do not use public demo routing endpoints or reuse keys blindly.
 3. **Planner**: automatic multi-day allocation, concurrent editing protection, departure and
    return times, overnight stays, DST-aware travel duration, transit,

@@ -164,11 +164,11 @@ export default function TripDetails({ session, request = apiCall }) {
   });
 
   return (
-    <div className="max-w-6xl mx-auto p-6 pb-20 animate-fade-in">
+    <div className="max-w-6xl mx-auto px-3 sm:px-6 py-4 pb-20 animate-fade-in">
       {/* Header */}
-      <div className="glass rounded-3xl p-8 mb-8 flex flex-col md:flex-row justify-between items-start md:items-center gap-6 shadow-sm border border-brand-100">
+      <div className="bg-white rounded-2xl p-4 sm:p-6 mb-4 flex flex-col md:flex-row justify-between items-start md:items-center gap-4 border border-gray-200">
         <div>
-          <h1 className="text-3xl font-bold text-gray-900 mb-2">{trip.title}</h1>
+          <h1 className="text-2xl sm:text-3xl font-bold text-gray-900 mb-2">{trip.title}</h1>
           <div className="flex flex-wrap gap-4 text-gray-500">
             <span className="flex items-center gap-1"><MapPin className="w-4 h-4"/> {trip.cities}</span>
             <span className="flex items-center gap-1"><Calendar className="w-4 h-4"/> {trip.start_date} to {trip.end_date}</span>
@@ -191,6 +191,7 @@ export default function TripDetails({ session, request = apiCall }) {
           <button 
             onClick={handleGenerateAI}
             disabled={aiLoading}
+            title="Sends trip details to the configured AI provider"
             className="bg-brand-50 text-brand-600 px-4 py-3 rounded-xl font-bold flex items-center gap-2 hover:bg-brand-100 transition disabled:opacity-50 shadow-sm border border-brand-100"
           >
             <Sparkles className="w-4 h-4"/> {aiLoading ? 'Generating…' : 'Generate AI draft'}
@@ -199,47 +200,38 @@ export default function TripDetails({ session, request = apiCall }) {
       </div>
 
       <div className="mb-6 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
-        <strong>Planning draft:</strong> place names, opening hours, transport times, prices and bookings are not verified. Confirm them before travelling. Generate AI draft sends trip details to the configured AI provider and replaces the saved itinerary, estimated budget and checklist if successful.
+        <details><summary className="cursor-pointer font-semibold">Planning information is not verified</summary><p className="mt-2">Confirm hours, transport times, prices and bookings before travelling. Generate AI draft sends trip details to the configured AI provider and replaces the saved itinerary, estimated budget and checklist if successful.</p></details>
       </div>
       {planningError && <div role="alert" className="mb-6 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-800">{planningError}</div>}
-      {/* Tabs */}
-      <div className="flex overflow-x-auto gap-4 mb-8 pb-2 scrollbar-hide">
-        {['itinerary', 'day planner', 'budget', 'actual expenses', 'checklist', 'map', 'eco', 'notes', 'invoice'].map(tab => (
-          <button 
-            key={tab} 
-            onClick={() => setActiveTab(tab)}
-            className={`capitalize px-6 py-3 rounded-xl font-bold transition-all whitespace-nowrap ${activeTab === tab ? 'bg-gray-900 text-white shadow-md' : 'glass text-gray-600 hover:bg-gray-100'} ${tab === 'eco' ? 'text-green-600 border border-green-200' : ''}`}
-          >
-            {tab === 'eco' ? '🌿 Eco Impact' : tab}
-          </button>
-        ))}
-      </div>
+      {/* Core trip tools are always visible, additional tools are grouped. */}
+      <nav aria-label="Trip tools" className="mb-5 space-y-2">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+          {['itinerary', 'map', 'day planner', 'actual expenses'].map(tab => (
+            <button aria-pressed={activeTab === tab} key={tab} onClick={() => setActiveTab(tab)}
+              className={`capitalize rounded-xl py-3 px-2 text-sm font-semibold border ${activeTab === tab ? 'bg-brand-700 border-brand-700 text-white' : 'bg-white border-gray-200 text-gray-700'}`}>{tab}</button>
+          ))}
+        </div>
+        <details className="border border-gray-200 rounded-xl bg-white p-3" open={['budget','checklist','eco','notes','invoice'].includes(activeTab)||undefined}>
+          <summary className="cursor-pointer text-sm font-semibold text-gray-700">More trip tools{['budget','checklist','eco','notes','invoice'].includes(activeTab)?` · ${activeTab}`:''}</summary>
+          <div className="flex flex-wrap gap-2 mt-3">
+            {['budget','checklist','eco','notes','invoice'].map(tab=><button key={tab} onClick={()=>setActiveTab(tab)} aria-pressed={activeTab===tab} className={`capitalize text-sm px-3 py-2 rounded-lg border ${activeTab===tab?'bg-brand-50 border-brand-400 text-brand-800':'text-gray-700 border-gray-200'}`}>{tab==='eco'?'Eco Impact':tab}</button>)}
+          </div>
+        </details>
+      </nav>
 
       {/* Content */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-        <div className="lg:col-span-2">
+      <div className={`grid grid-cols-1 gap-5 ${activeTab==='budget'?'lg:grid-cols-3':''}`}>
+        <div className={activeTab==='budget'?'lg:col-span-2':'min-w-0'}>
           {activeTab === 'day planner' && <DayPlanner key={trip.id} trip={trip} />}
           {activeTab === 'actual expenses' && <ActualExpenses key={trip.id} trip={trip} />}
           {activeTab === 'itinerary' && (
             <div className="space-y-6">
               {(Array.isArray(trip?.itinerary) ? trip.itinerary : []).map((day, idx) => {
-                const isDayZero = day?.day === 0;
-                const isReturnDay = day?.day > 0 && idx === (trip?.itinerary?.length || 1) - 1;
                 return (
                   <div key={idx} className="glass p-6 rounded-2xl shadow-sm border border-gray-100">
                     <h3 className="text-xl font-bold text-gray-800 mb-4 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 sm:gap-0">
                       <span className="flex items-center gap-3 flex-wrap">
                         Day {day?.day}
-                        {isDayZero && (
-                          <span className="text-xs bg-purple-100 text-purple-800 px-2.5 py-1 rounded-full font-bold flex items-center gap-1">
-                            🚗 Pre-Trip Departure ({trip.origin || 'Not provided'} Vehicle Expenses)
-                          </span>
-                        )}
-                        {isReturnDay && (
-                          <span className="text-xs bg-amber-100 text-amber-800 px-2.5 py-1 rounded-full font-bold flex items-center gap-1">
-                            🚌 Return Journey & Vehicle Expenses
-                          </span>
-                        )}
                         <span className="text-sm text-brand-600 bg-brand-50 px-2 py-0.5 rounded-full font-bold">Total: {currency}{(Array.isArray(day?.activities) ? day.activities : []).reduce((s, a) => s + (Number(a?.cost) || 0), 0)}</span>
                       </span>
                       <button onClick={() => setEditingDayIndex(idx)} className="text-sm font-medium text-brand-600 hover:underline">+ Add Activity</button>
@@ -447,7 +439,7 @@ export default function TripDetails({ session, request = apiCall }) {
         </div>
 
         {/* Sidebar Analytics/Summary */}
-        <div className="lg:col-span-1 space-y-6">
+        {activeTab==='budget'&&<div className="lg:col-span-1 space-y-6">
           <div className="glass p-6 rounded-2xl shadow-sm border border-gray-100 text-center">
             <h3 className="font-bold text-gray-800 mb-4 text-left">Expense Breakdown</h3>
             <div className="h-48 w-full">
@@ -487,12 +479,7 @@ export default function TripDetails({ session, request = apiCall }) {
             </div>
           </div>
 
-          <div className="bg-gradient-to-br from-brand-600 to-teal-700 rounded-3xl p-6 text-white shadow-xl">
-            <h3 className="font-bold text-xl">Explore real places</h3>
-            <p className="text-sm mt-2">Search mapped places by category, then check their hours and journey times in Day Planner. No automatic invented starting times or costs.</p>
-            <button onClick={()=>setActiveTab('map')} className="mt-4 bg-white text-brand-700 rounded-xl p-3 font-bold w-full">Open place search</button>
-          </div>
-        </div>
+        </div>}
       </div>
     </div>
   );
