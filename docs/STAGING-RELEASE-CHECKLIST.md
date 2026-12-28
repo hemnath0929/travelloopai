@@ -79,3 +79,16 @@ record of a live deployment or migration.
 - https://supabase.com/docs/guides/auth/auth-smtp
 - https://supabase.com/docs/reference/javascript/auth-admin-createuser
 - https://supabase.com/docs/guides/auth/testing-auth-flows
+
+## Optional current weather
+- Weather is disabled by default (`VITE_WEATHER_ENABLED=false`). Enable only after
+  reviewing provider eligibility and attribution for the intended use. A manual
+  check sends the first destination name to Open-Meteo; observations are current
+  conditions, not a travel-date forecast. Unavailable or incomplete data must
+  never become a fabricated temperature or packing recommendation.
+- Opening a trip never triggers AI generation. Explicit generation discloses
+  the data transfer and replacement of the saved draft; confirm replacement
+  if the trip already has saved content.
+- On the first separately authorized hosted preview, open and refresh a copied
+  private `/trip/:id` URL as its owner, test signed-out and other-user access,
+  and confirm API and asset routes are not returned as SPA HTML.

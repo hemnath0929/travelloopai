@@ -9,10 +9,27 @@ const assert=require('node:assert/strict');
  const page=await browser.newPage({viewport:{width:412,height:915},deviceScaleFactor:1,isMobile:true,hasTouch:true});
  await page.addInitScript(()=>{Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{window.__copiedSchedule=text;}}});});
  const errors=[];page.on('pageerror',e=>errors.push(e.stack||e.message));
- const rows=[]; const savedDays=new Map(); let failPlaces=false; let matrixCalls=0;
+ const rows=[]; const savedDays=new Map(); let failPlaces=false; let matrixCalls=0; let weatherCalls=0; let weatherFail=true; let lateWeather=false; let aiCalls=0; let aiSuccess=false; let aiWrites=0;
  await page.route('**/*',route=>{const u=new URL(route.request().url());return ['127.0.0.1','localhost'].includes(u.hostname)?route.continue():route.abort();});
  await page.route('**/qa-api/**',async route=>{
    const req=route.request(),path=new URL(req.url()).pathname;
+   if(path.endsWith('/weather')){
+     weatherCalls++;
+     const upstream=new URL(new URL(req.url()).searchParams.get('upstream'));
+     if(weatherFail)return route.fulfill({status:503,contentType:'application/json',body:'{}'});
+     if(upstream.hostname==='geocoding-api.open-meteo.com'){
+       const name=upstream.searchParams.get('name');
+       return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({results:[{name,admin1:'Fixture region',country:'Fixture country',latitude:name==='Fixture Town'?10:11,longitude:20}]})});
+     }
+     if(lateWeather&&upstream.searchParams.get('latitude')==='10')await new Promise(r=>setTimeout(r,1200));
+     const temp=upstream.searchParams.get('latitude')==='10'?26:11;
+     return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({timezone:'Asia/Kolkata',current_weather:{time:'2026-12-28T12:00',temperature:temp,windspeed:8,weathercode:0}})});
+   }
+   if(path.endsWith('/generate-itinerary')){aiCalls++;return route.fulfill({status:aiSuccess?200:503,contentType:'application/json',body:JSON.stringify(aiSuccess?{status:'success',data:{itinerary:[{day:1,activities:[{time:'09:00',name:'Unsaved fixture draft',cost:0}]}],budget:[],checklist:[]}}:{})});}
+   if(path.endsWith('/trips/1')&&req.method()==='PUT'){aiWrites++;return route.fulfill({status:503,contentType:'application/json',body:'{}'});}
+   if(path.endsWith('/trips/1')&&req.method()==='GET'){
+     return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({id:1,title:'Fictional blank trip',cities:'Fixture Town',start_date:'2027-01-01',end_date:'2027-01-02',itinerary:[],budget:[],checklist:[],currency_code:'INR'})});
+   }
    if(path.endsWith('/places')){
      const fixture={location:{label:'Fixture Town, Test Country',lat:10,lng:20},places:[{id:'one',name:'Gallery',address:'Test address',lat:10.01,lng:20.01},{id:'two',name:'Garden',address:'Test address',lat:10.02,lng:20.02}]};
      return route.fulfill({status:failPlaces?503:200,contentType:'application/json',body:JSON.stringify(failPlaces?{detail:'Unavailable'}:fixture)});
@@ -110,7 +127,7 @@ const assert=require('node:assert/strict');
  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),'planner has horizontal overflow');
  await page.getByLabel('Return buffer (minutes)').fill('15');
  await page.getByRole('button',{name:'Check day schedule'}).click();
- await page.getByRole('heading',{name:'No feasible schedule'}).waitFor();
+ await page.getByRole('heading',{name:'No feasible schedule'}).waitFor().catch(async e=>{console.log('Planner fixture result headings:',await page.getByRole('heading').allTextContents());throw e;});
  // Existing date plan is still in the form; remove return buffer conflict.
  await page.getByLabel('Return buffer (minutes)').fill('0');
  await page.getByText('Import route estimates (optional)',{exact:true}).click();
@@ -215,10 +232,44 @@ const assert=require('node:assert/strict');
  // Leaflet's prior zoom-transition fallback timer was 250 ms.
  await page.waitForTimeout(350);
  assert.deepEqual(errors,[],'map lifecycle emitted page errors');
+ // Opening a blank trip never sends its data to AI automatically.
+ await page.goto('http://127.0.0.1:5173/qa/preview.html?mode=trip');
+ await page.getByRole('heading',{name:'Fictional blank trip'}).waitFor();
+ await page.getByRole('button',{name:'checklist',exact:true}).click();
+ await page.getByText('Weather unavailable: service not configured.').waitFor();
+ assert.equal(aiCalls,0);
+ assert.equal(weatherCalls,0);
+ await page.getByRole('button',{name:'Generate AI draft'}).click();
+ await page.getByText('AI draft unavailable. Your existing itinerary and budget have not been changed.').waitFor();
+ assert.equal(aiCalls,1);
+ assert.equal(aiWrites,0);
+ aiSuccess=true;
+ await page.getByRole('button',{name:'Generate AI draft'}).click();
+ await page.getByText('AI draft unavailable. Your existing itinerary and budget have not been changed.').waitFor();
+ assert.equal(aiCalls,2);
+ assert.equal(aiWrites,1);
+ await page.getByRole('button',{name:'itinerary',exact:true}).click();
+ assert.equal(await page.getByText('Unsaved fixture draft',{exact:true}).count(),0);
+ // Weather failures must not display invented numbers; no automatic calls.
+ await page.goto('http://127.0.0.1:5173/qa/preview.html?mode=weather');
+ await page.getByRole('button',{name:'Check current weather'}).click();
+ await page.getByText('Weather unavailable. No weather estimates or packing advice are shown.').waitFor();
+ assert.equal(await page.getByText(/26°C/).count(),0);
+ assert.equal(weatherCalls,1);
+ weatherFail=false;lateWeather=true;
+ await Promise.all([page.waitForRequest(req=>new URL(req.url()).searchParams.get('upstream')?.includes('latitude=10&')),page.getByRole('button',{name:'Check current weather'}).click()]);
+ await page.getByRole('button',{name:'Switch destination'}).click();
+ await page.getByRole('button',{name:'Check current weather'}).click();
+ await page.getByText('Other Town, Fixture region, Fixture country',{exact:true}).waitFor();
+ await page.getByText('11°C · Clear',{exact:true}).waitFor();
+ await page.waitForTimeout(1400);
+ assert.equal(await page.getByText(/26°C/).count(),0,'late previous city must not overwrite current data');
+ assert(await page.getByText(/not a forecast for your travel dates/).count());
+ assert(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),'weather card has horizontal overflow');
  await page.goto('http://127.0.0.1:5173/trip/123');
  await page.waitForURL('http://127.0.0.1:5173/');
  await page.getByRole('button',{name:/sign in|log in|login/i}).or(page.getByText(/sign in|log in|login/i)).first().waitFor({state:'visible'});
  assert.deepEqual(errors,[]);
  await browser.close();
- console.log('Mobile UI: date-specific planner, saved progress and load isolation, route matrix import, return-buffer rejection, actual expense and currency isolation, provider map route and unavailable-state fixtures passed; no overflow or page errors.');
+ console.log('Mobile UI: date-specific planner, saved progress and load isolation, route matrix import, return-buffer rejection, actual expense and currency isolation, provider map, current weather failure/stale-response and explicit AI draft safety fixtures passed; no overflow or page errors.');
 })().catch(e=>{console.error(e);process.exit(1);});
